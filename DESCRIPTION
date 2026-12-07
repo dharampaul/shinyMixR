@@ -34,6 +34,8 @@ Imports:
   rxode2 (>= 5.0.0),
   cli
 Suggests:
+    ggPMX,
+    nlmixr2autoinit,
     xpose,
     nlmixr2,
     nlmixr2plot,
@@ -46,7 +48,9 @@ Suggests:
     rlang,
     miniUI,
     shinyFiles,
-    rstudioapi
+    rstudioapi,
+    readxl,
+    haven
 License: MIT + file LICENSE
 URL: https://github.com/RichardHooijmaijers/shinyMixR/, https://richardhooijmaijers.github.io/shinyMixR/
 BugReports: https://github.com/RichardHooijmaijers/shinyMixR/issues

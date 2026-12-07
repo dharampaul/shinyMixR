@@ -49,11 +49,14 @@ run_shinymixr <- function(wd = getwd(), ...){
       sidebar = dashboardSidebar(status="lightblue", elevation = 1,
                                   sidebarMenu(id="tabs", 
                                     menuItem('Model overview', tabName='overview', icon=icon('table')),
+                                    menuItem('Data import', tabName='data', icon=icon('file-import')),
                                     menuItem('Edit model(s)', tabName='editor', icon=icon('file-pen')),
                                     menuItem('Run model(s)', tabName='run', icon=icon('person-running')),
                                     menuItem('Parameter estimates', tabName='par', icon=icon('table-cells')),
+                                    menuItem('Model comparison', tabName='cmp', icon=icon('scale-balanced')),
                                     menuItem('Goodness of fit', tabName='gof', icon=icon('chart-line')),
                                     menuItem('Fit plots', tabName='fitpl', icon=icon('chart-line')),
+                                    menuItem('ggPMX report', tabName='ggpmx', icon=icon('file-lines')),
                                     menuItem('Data exploration', tabName='expl', icon=icon('magnifying-glass')),
                                     menuItem('Settings', tabName='settings', icon=icon('gear'))
                                   )
@@ -77,8 +80,11 @@ run_shinymixr <- function(wd = getwd(), ...){
           tabItem(tabName = "editor", module_edit_ui("editor")),
           tabItem(tabName = "run", module_run_ui("modrun", proj_obj)),
           tabItem(tabName = "par", module_pt_ui("partable", proj_obj)),
+          tabItem(tabName = "cmp", module_compare_ui("compare")),
           tabItem(tabName = "gof", module_gof_ui("gofplots", proj_obj)),
           tabItem(tabName = "fitpl", module_fitplots_ui("fitplots", proj_obj)),
+          tabItem(tabName = "ggpmx", module_ggpmx_ui("ggpmx")),
+          tabItem(tabName = "data", module_data_ui("datamod")),
           tabItem(tabName = "expl", module_dataexplore_ui("explore")),
           tabItem(tabName = "settings", module_settings_ui("settings"))
         )  
@@ -102,8 +108,11 @@ run_shinymixr <- function(wd = getwd(), ...){
       module_edit_server("editor", r = r, settings=sett)
       module_run_server("modrun", r = r)
       module_pt_server("partable", r = r)
+      module_compare_server("compare", r = r)
       module_gof_server("gofplots", r = r,settings=sett)
       module_fitplots_server("fitplots", r = r,settings=sett)
+      module_data_server("datamod", r = r)
+      module_ggpmx_server("ggpmx", r = r)
       module_dataexplore_server("explore", r = r)
 
     },
