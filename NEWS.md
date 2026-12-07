@@ -1,3 +1,15 @@
+# shinyMixR (fork) development version
+
+- New 'Data import' tab (`module_data_ui`/`module_data_server`): load csv, text, excel, xpt, sas7bdat or rds files (or an existing
+  project dataset), transform the data with a replayable list of steps (convert, set to missing, filter, derive, rename, drop, sort, cell edits),
+  map columns to the standard NONMEM names, run basic checks and save the result as `data/<name>.rds` together with a reproducing script.
+- 'New model' dialog can now build a model from options (1-3 compartments, oral or IV, linCmt or ODE, residual error model,
+  BSV on chosen parameters, initial values, estimation method, dataset) with a live code preview; the templates are still available
+  (`R/model_builder.r`).
+- New 'Model comparison' tab (`module_compare_ui`/`module_compare_server`): fit summary table (OFV, dOFV, npar, AIC, BIC, likelihood ratio test,
+  condition number, runtime) and numeric parameter table with all models side by side and % difference with a reference (`R/compare_utils.r`).
+- Helper functions for the data tab are in `R/data_utils.r`, tests in `tests/testthat/test-data_utils.R`.
+
 # shinyMixR 0.5.3
 
 - This version implements fixes for the new `ggplot2` 5.0 package

@@ -1,0 +1,1429 @@
+diff --git a/DESCRIPTION b/DESCRIPTION
+index 7ca99ad..c377cc9 100644
+--- a/DESCRIPTION
++++ b/DESCRIPTION
+@@ -34,6 +34,7 @@ Imports:
+   rxode2 (>= 5.0.0),
+   cli
+ Suggests:
++    nlmixr2autoinit,
+     xpose,
+     nlmixr2,
+     nlmixr2plot,
+@@ -46,7 +47,9 @@ Suggests:
+     rlang,
+     miniUI,
+     shinyFiles,
+-    rstudioapi
++    rstudioapi,
++    readxl,
++    haven
+ License: MIT + file LICENSE
+ URL: https://github.com/RichardHooijmaijers/shinyMixR/, https://richardhooijmaijers.github.io/shinyMixR/
+ BugReports: https://github.com/RichardHooijmaijers/shinyMixR/issues
+diff --git a/NAMESPACE b/NAMESPACE
+index 2235e7a..55951f8 100644
+--- a/NAMESPACE
++++ b/NAMESPACE
+@@ -8,6 +8,10 @@ export(get_meta)
+ export(get_proj)
+ export(gof_plot)
+ export(incr_mdl)
++export(module_compare_server)
++export(module_compare_ui)
++export(module_data_server)
++export(module_data_ui)
+ export(module_dataexplore_server)
+ export(module_dataexplore_ui)
+ export(module_edit_server)
+diff --git a/NEWS.md b/NEWS.md
+index 85d3ff0..5eb7400 100644
+--- a/NEWS.md
++++ b/NEWS.md
+@@ -1,3 +1,15 @@
++# shinyMixR (fork) development version
++
++- New 'Data import' tab (`module_data_ui`/`module_data_server`): load csv, text, excel, xpt, sas7bdat or rds files (or an existing
++  project dataset), transform the data with a replayable list of steps (convert, set to missing, filter, derive, rename, drop, sort, cell edits),
++  map columns to the standard NONMEM names, run basic checks and save the result as `data/<name>.rds` together with a reproducing script.
++- 'New model' dialog can now build a model from options (1-3 compartments, oral or IV, linCmt or ODE, residual error model,
++  BSV on chosen parameters, initial values, estimation method, dataset) with a live code preview; the templates are still available
++  (`R/model_builder.r`).
++- New 'Model comparison' tab (`module_compare_ui`/`module_compare_server`): fit summary table (OFV, dOFV, npar, AIC, BIC, likelihood ratio test,
++  condition number, runtime) and numeric parameter table with all models side by side and % difference with a reference (`R/compare_utils.r`).
++- Helper functions for the data tab are in `R/data_utils.r`, tests in `tests/testthat/test-data_utils.R`.
++
+ # shinyMixR 0.5.3
+ 
+ - This version implements fixes for the new `ggplot2` 5.0 package
+diff --git a/R/autoinit_utils.r b/R/autoinit_utils.r
+new file mode 100644
+index 0000000..b07644e
+--- /dev/null
++++ b/R/autoinit_utils.r
+@@ -0,0 +1,32 @@
++#------------------------------------------ autoinit helpers ------------------------------------------
++#' Map the output of nlmixr2autoinit::getPPKinits to the parameter names of the model builder
++#'
++#' @param tab data frame with columns Parameters and Values (the `Recommended_initial_estimates` element)
++#' @param ncmt number of compartments (1-3)
++#' @return named list (cl, v, ka, q, vp, q2, vp2) with the values that are available (finite and > 0)
++#' @keywords internal
++ai_map <- function(tab, ncmt = 1){
++  ncmt <- as.integer(ncmt)
++  val  <- function(nm) { x <- suppressWarnings(as.numeric(tab$Values[trimws(tab$Parameters) == nm])); if(length(x)) x[1] else NA_real_ }
++  out <- switch(as.character(ncmt),
++    "1" = list(cl = val("CL"), v = val("Vd"), ka = val("Ka")),
++    "2" = list(cl = val("CL"), v = val("Vc(2CMPT)"), ka = val("Ka"), q = val("Q(2CMPT)"), vp = val("Vp(2CMPT)")),
++    "3" = list(cl = val("CL"), v = val("Vc(3CMPT)"), ka = val("Ka"), q = val("Q(3CMPT)"), vp = val("Vp(3CMPT)"),
++               q2 = val("Q2(3CMPT)"), vp2 = val("Vp2(3CMPT)")),
++    list())
++  out[vapply(out, function(x) length(x) == 1 && is.finite(x) && x > 0, logical(1))]
++}
++
++#' Estimate initial values from a dataset with nlmixr2autoinit
++#'
++#' @param dat data frame in nlmixr2 format (ID, TIME, DV, EVID, AMT, ...)
++#' @param ncores number of cores
++#' @return the `Recommended_initial_estimates` data frame (Parameters, Methods, Values)
++#' @keywords internal
++ai_run <- function(dat, ncores = 2){
++  if(!requireNamespace("nlmixr2autoinit", quietly = TRUE))
++    stop("Package 'nlmixr2autoinit' is not installed: install.packages('nlmixr2autoinit')", call. = FALSE)
++  names(dat) <- toupper(names(dat))
++  res <- nlmixr2autoinit::getPPKinits(dat = dat, ncores = ncores, verbose = FALSE)
++  res$Recommended_initial_estimates
++}
+diff --git a/R/compare_utils.r b/R/compare_utils.r
+new file mode 100644
+index 0000000..4f865d8
+--- /dev/null
++++ b/R/compare_utils.r
+@@ -0,0 +1,111 @@
++#------------------------------------------ compare_utils ------------------------------------------
++# Helpers for the model comparison tab. Pure R (no shiny).
++
++#' Key used to match parameter names between models (ignores a leading t/l on common PK names)
++#' @param x character vector with parameter names
++#' @return character vector with keys
++#' @keywords internal
++cmp_key <- function(x) sub("^[tl](cl|v|vc|vp|vp2|v1|v2|v3|q|q1|q2|ka|f|lag|tlag|kel|k12|k21)$", "\\1", tolower(x))
++
++#' Number of estimated parameters, AIC and BIC from a fit
++#' @param path path to the .res.rds file of a model
++#' @return list with npar, aic and bic (NA when not available)
++#' @keywords internal
++cmp_fit_extra <- function(path){
++  out <- list(npar = NA_real_, aic = NA_real_, bic = NA_real_)
++  if(!file.exists(path)) return(out)
++  fit <- try(readRDS(path), silent = TRUE)
++  if(inherits(fit, "try-error")) return(out)
++  one <- function(x) if(length(x) > 0) suppressWarnings(as.numeric(x[1])) else NA_real_
++  ini <- try(fit$iniDf, silent = TRUE)
++  if(is.data.frame(ini) && "fix" %in% names(ini)) out$npar <- sum(!ini$fix)
++  od <- try(fit$objDf, silent = TRUE)
++  if(is.data.frame(od)){
++    if("AIC" %in% names(od)) out$aic <- one(od$AIC)
++    if("BIC" %in% names(od)) out$bic <- one(od$BIC)
++  }
++  out
++}
++
++#' Fit summary of several models
++#'
++#' @param proj project object (see \code{\link{get_proj}})
++#' @param models character vector with model names
++#' @param ref name of the reference model
++#' @param projloc location of the project (used to read the full fit for AIC/BIC)
++#' @return data.frame with one row per model
++#' @keywords internal
++cmp_summary <- function(proj, models, ref = models[1], projloc = "."){
++  models <- models[models %in% names(proj)]
++  rows <- lapply(models, function(m){
++    res  <- proj[[m]]$results
++    meta <- try(proj[[m]]$modeleval$meta, silent = TRUE)
++    if(inherits(meta, "try-error") || is.null(meta)) meta <- list()
++    ex   <- cmp_fit_extra(file.path(projloc, "shinyMixR", paste0(m, ".res.rds")))
++    ofv  <- if(is.null(res)) NA_real_ else suppressWarnings(as.numeric(res$OBJF))
++    if(is.na(ex$aic) && !is.na(ofv) && !is.na(ex$npar)) ex$aic <- ofv + 2 * ex$npar
++    data.frame(Model = m, Method = meta$est %||% "", Data = meta$data %||% "", OFV = ofv, npar = ex$npar, AIC = ex$aic, BIC = ex$bic,
++               CondNr = if(is.null(res$CONDNR)) NA_real_ else suppressWarnings(as.numeric(res$CONDNR)),
++               Runtime = if(is.null(res$tottime)) NA_real_ else suppressWarnings(as.numeric(res$tottime)),
++               stringsAsFactors = FALSE)
++  })
++  d <- do.call(rbind, rows)
++  if(is.null(d)) return(data.frame())
++  i <- match(ref, d$Model)
++  if(is.na(i)) i <- 1
++  d$dOFV <- d$OFV - d$OFV[i]
++  d$dAIC <- d$AIC - d$AIC[i]
++  d$dBIC <- d$BIC - d$BIC[i]
++  # likelihood ratio test of the reference (reduced) against each model with more parameters
++  chi <- d$OFV[i] - d$OFV
++  df  <- d$npar - d$npar[i]
++  ok  <- !is.na(chi) & !is.na(df) & df > 0
++  d$LRT_df <- ifelse(ok, df, NA)
++  pv       <- stats::pchisq(ifelse(ok & chi > 0, chi, 0), ifelse(ok, df, 1), lower.tail = FALSE)
++  d$LRT_p  <- ifelse(ok, pv, NA)
++  d$Comparable <- ifelse(d$Method == d$Method[i] & d$Data == d$Data[i], "yes", "check method/data")
++  d$Comparable[i] <- "reference"
++  d[, c("Model", "Method", "Data", "OFV", "dOFV", "npar", "AIC", "dAIC", "BIC", "dBIC", "LRT_df", "LRT_p", "CondNr", "Runtime", "Comparable")]
++}
++
++#' Parameter estimates of several models side by side (numeric)
++#'
++#' @param proj project object
++#' @param models character vector with model names
++#' @param ref name of the reference model (used for the percentage difference)
++#' @param backt logical, use back-transformed estimates
++#' @param bsv logical, add the BSV (CV%) column for each model
++#' @param keymatch logical, match names ignoring a leading t/l (tcl and lcl are the same parameter)
++#' @param diff logical, add the percentage difference with the reference
++#' @return data.frame with Parameter and, per model, the estimate and %RSE (and BSV, difference)
++#' @keywords internal
++cmp_params <- function(proj, models, ref = models[1], backt = FALSE, bsv = FALSE, keymatch = TRUE, diff = TRUE){
++  models <- models[models %in% names(proj)]
++  models <- models[vapply(models, function(m) is.data.frame(proj[[m]]$results$partbl), logical(1))]
++  if(length(models) == 0) return(data.frame(Result = "no results"))
++  get1 <- function(m){
++    tb  <- proj[[m]]$results$partbl
++    est <- if(backt && "Back-transformed" %in% names(tb)) tb$`Back-transformed` else tb$Estimate
++    d <- data.frame(Parameter = row.names(tb), key = if(keymatch) cmp_key(row.names(tb)) else row.names(tb), stringsAsFactors = FALSE)
++    d$est <- suppressWarnings(as.numeric(est))
++    d$rse <- if("%RSE" %in% names(tb)) suppressWarnings(as.numeric(tb$`%RSE`)) else NA_real_
++    d$bsv <- if("BSV(CV%)" %in% names(tb)) suppressWarnings(as.numeric(tb$`BSV(CV%)`)) else NA_real_
++    d[!duplicated(d$key), ]
++  }
++  lst  <- stats::setNames(lapply(models, get1), models)
++  keys <- unique(unlist(lapply(lst, `[[`, "key")))
++  nm1  <- unname(vapply(keys, function(k) {for(m in lst){i <- match(k, m$key); if(!is.na(i)) return(m$Parameter[i])}; k}, character(1)))
++  out  <- data.frame(Parameter = nm1, stringsAsFactors = FALSE)
++  refm <- if(ref %in% models) ref else models[1]
++  for(m in models){
++    d <- lst[[m]][match(keys, lst[[m]]$key), ]
++    out[[m]]                <- d$est
++    out[[paste0(m, " %RSE")]] <- d$rse
++    if(bsv)  out[[paste0(m, " BSV%")]] <- d$bsv
++    if(diff && m != refm){
++      er <- lst[[refm]]$est[match(keys, lst[[refm]]$key)]
++      out[[paste0(m, " diff% vs ", refm)]] <- ifelse(is.na(er) | er == 0, NA, 100 * (d$est - er) / abs(er))
++    }
++  }
++  out
++}
+diff --git a/R/data_utils.r b/R/data_utils.r
+new file mode 100644
+index 0000000..82f6762
+--- /dev/null
++++ b/R/data_utils.r
+@@ -0,0 +1,360 @@
++#------------------------------------------ data_utils ------------------------------------------
++# Helper functions for the Data tab (module_data). Everything in here is plain R (no shiny)
++# so it can be tested without the app. A transformation is a list of "steps"; every step is a list
++# with a `type` element and the arguments for that type. Steps are replayed in order on the raw data.
++
++# file extensions that can be read by dm_read
++dm_exts <- c("csv", "tsv", "txt", "xlsx", "xls", "xpt", "sas7bdat", "rds")
++
++# standard (NONMEM style) column names that can be mapped
++dm_std_cols <- c("ID", "TIME", "DV", "AMT", "EVID", "CMT", "MDV", "RATE", "II", "ADDL", "SS")
++
++# possible names in source data for the standard columns (lower case, used for the automatic guess)
++dm_aliases <- list(
++  ID   = c("id", "usubjid", "subjid", "subj", "subject", "patid"),
++  TIME = c("time", "tad", "hours", "hour", "hr", "ntime", "atptn"),
++  DV   = c("dv", "conc", "cp", "y", "aval", "result", "value", "lbstresn"),
++  AMT  = c("amt", "dose", "exdose"),
++  EVID = c("evid"),
++  CMT  = c("cmt", "cmtn"),
++  MDV  = c("mdv"),
++  RATE = c("rate"),
++  II   = c("ii"),
++  ADDL = c("addl"),
++  SS   = c("ss")
++)
++
++#' Check if an optional package is available and stop with a clear message if not
++#' @param pkg character with the package name
++#' @return invisible TRUE
++#' @keywords internal
++dm_need <- function(pkg){
++  if(!requireNamespace(pkg, quietly = TRUE)) stop("Package '", pkg, "' is needed to read this file type, please install it", call. = FALSE)
++  invisible(TRUE)
++}
++
++#' Guess the delimiter of a text file
++#' @param path character with the path of the file
++#' @return a single character (the separator)
++#' @keywords internal
++dm_guess_sep <- function(path){
++  l1   <- readLines(path, n = 1, warn = FALSE)
++  cand <- c(",", ";", "\t", "|")
++  cnt  <- vapply(cand, function(s) lengths(regmatches(l1, gregexpr(s, l1, fixed = TRUE))), numeric(1))
++  if(all(cnt == 0)) return(",")
++  cand[which.max(cnt)]
++}
++
++#' Read a data file of one of the supported types
++#'
++#' @param path character with the path to the file
++#' @param ext character with the file extension (defaults to the extension of `path`)
++#' @param sheet sheet name or number for excel files
++#' @param na character vector with strings that should be read as missing
++#' @param sep field separator for text files, "auto" tries to detect it
++#' @return a data.frame
++#' @keywords internal
++dm_read <- function(path, ext = tolower(tools::file_ext(path)), sheet = 1, na = c("", "NA", "."), sep = "auto"){
++  ext <- tolower(ext)
++  df <- switch(ext,
++    rds = readRDS(path),
++    csv = , tsv = , txt = {
++      if(identical(sep, "auto")) sep <- if(ext == "tsv") "\t" else dm_guess_sep(path)
++      utils::read.table(path, header = TRUE, sep = sep, na.strings = na, quote = "\"", comment.char = "",
++                        stringsAsFactors = FALSE, check.names = FALSE, fill = TRUE, strip.white = TRUE)
++    },
++    xlsx = , xls = {dm_need("readxl"); readxl::read_excel(path, sheet = sheet, na = na)},
++    xpt = {dm_need("haven"); haven::read_xpt(path)},
++    sas7bdat = {dm_need("haven"); haven::read_sas(path)},
++    stop("Unsupported file type: ", ext, call. = FALSE)
++  )
++  df <- as.data.frame(df, stringsAsFactors = FALSE)
++  # remove labels/classes that haven adds, they confuse nlmixr2 and DT
++  df[] <- lapply(df, function(x){
++    if(inherits(x, "haven_labelled")) x <- haven::zap_labels(x)
++    attr(x, "label") <- NULL
++    attr(x, "format.sas") <- NULL
++    x
++  })
++  df
++}
++
++#' R code that reads the source file (used in the generated script)
++#' @param src list with `name` (file name), `sheet`, `na` and `sep`
++#' @return character with one line of R code
++#' @keywords internal
++dm_read_code <- function(src){
++  ext <- tolower(tools::file_ext(src$name))
++  nas <- deparse(src$na)
++  switch(ext,
++    rds = sprintf("df <- readRDS(%s)", deparse(src$name)),
++    csv = , tsv = , txt = {
++      sep <- if(is.null(src$sep) || identical(src$sep, "auto")) "," else src$sep
++      sprintf("df <- read.table(%s, header = TRUE, sep = %s, na.strings = %s, quote = \"\\\"\", comment.char = \"\", stringsAsFactors = FALSE, check.names = FALSE, fill = TRUE, strip.white = TRUE)",
++              deparse(src$name), deparse(sep), nas)
++    },
++    xlsx = , xls = sprintf("df <- as.data.frame(readxl::read_excel(%s, sheet = %s, na = %s))", deparse(src$name), deparse(src$sheet), nas),
++    xpt = sprintf("df <- as.data.frame(haven::read_xpt(%s))", deparse(src$name)),
++    sas7bdat = sprintf("df <- as.data.frame(haven::read_sas(%s))", deparse(src$name)),
++    sprintf("df <- NULL # unknown file type: %s", src$name)
++  )
++}
++
++#' Evaluate an expression in the context of a data frame
++#' @param expr character with the expression
++#' @param df data.frame in which the expression is evaluated
++#' @return the result of the expression
++#' @keywords internal
++dm_eval <- function(expr, df){
++  if(is.null(expr) || !nzchar(trimws(expr))) stop("expression is empty", call. = FALSE)
++  eval(parse(text = expr), envir = df, enclos = globalenv())
++}
++
++#' Apply a single transformation step
++#' @param df data.frame
++#' @param s list describing the step (see top of this file)
++#' @return the transformed data.frame
++#' @keywords internal
++dm_apply_step <- function(df, s){
++  chk <- function(cols) {
++    miss <- setdiff(cols, names(df))
++    if(length(miss) > 0) stop("column(s) not found: ", paste(miss, collapse = ", "), call. = FALSE)
++  }
++  switch(s$type,
++    numeric = {
++      chk(s$cols)
++      for(cl in s$cols) df[[cl]] <- suppressWarnings(as.numeric(as.character(df[[cl]])))
++      df
++    },
++    na = {
++      chk(s$cols)
++      vals <- trimws(strsplit(s$values, ",", fixed = TRUE)[[1]])
++      for(cl in s$cols){
++        v <- as.character(df[[cl]])
++        v[trimws(v) %in% vals] <- NA
++        df[[cl]] <- utils::type.convert(v, as.is = TRUE)
++      }
++      df
++    },
++    filter = {
++      keep <- as.logical(dm_eval(s$expr, df)) %in% TRUE
++      if(length(keep) == 1) keep <- rep(keep, nrow(df))
++      df[keep, , drop = FALSE]
++    },
++    derive = {
++      if(!nzchar(s$name)) stop("new column needs a name", call. = FALSE)
++      res <- dm_eval(s$expr, df)
++      if(is.null(res)) stop("expression returned NULL", call. = FALSE)
++      df[[s$name]] <- res
++      df
++    },
++    rename = {
++      chk(s$from)
++      if(!nzchar(s$to)) stop("new name is empty", call. = FALSE)
++      if(s$to %in% setdiff(names(df), s$from)) stop("column '", s$to, "' already exists", call. = FALSE)
++      names(df)[names(df) == s$from] <- s$to
++      df
++    },
++    drop = {
++      chk(s$cols)
++      df[, setdiff(names(df), s$cols), drop = FALSE]
++    },
++    sort = {
++      chk(s$cols)
++      df[do.call(order, unname(as.list(df[s$cols]))), , drop = FALSE]
++    },
++    edit = {
++      chk(s$col)
++      if(s$row < 1 || s$row > nrow(df)) stop("row ", s$row, " does not exist", call. = FALSE)
++      v <- s$value
++      if(is.numeric(df[[s$col]])){
++        vn <- suppressWarnings(as.numeric(v))
++        if(is.na(vn) && !(trimws(v) %in% c("", "NA"))) stop("'", v, "' is not a number", call. = FALSE)
++        v <- vn
++      }else if(is.factor(df[[s$col]])){
++        df[[s$col]] <- as.character(df[[s$col]])
++      }
++      df[[s$col]][s$row] <- v
++      df
++    },
++    stop("unknown step type: ", s$type, call. = FALSE)
++  )
++}
++
++#' Apply all transformation steps in order
++#'
++#' @param df data.frame with the raw data
++#' @param steps list of steps
++#' @return a list with `data` (result so far), `error` (NULL or message) and `failed` (index of the failing step or 0)
++#' @keywords internal
++dm_apply_steps <- function(df, steps){
++  for(i in seq_along(steps)){
++    res <- tryCatch(dm_apply_step(df, steps[[i]]), error = function(e) e)
++    if(inherits(res, "error")) return(list(data = df, error = paste0("Step ", i, ": ", conditionMessage(res)), failed = i))
++    df <- res
++  }
++  list(data = df, error = NULL, failed = 0)
++}
++
++#' R code for a single step (acts on an object called df)
++#' @param s list describing the step
++#' @return character vector with R code
++#' @keywords internal
++dm_step_code <- function(s){
++  q <- function(x) deparse(x, width.cutoff = 500)
++  switch(s$type,
++    numeric = sprintf("df[[%s]] <- suppressWarnings(as.numeric(as.character(df[[%s]])))", vapply(s$cols, q, ""), vapply(s$cols, q, "")),
++    na = {
++      vals <- q(trimws(strsplit(s$values, ",", fixed = TRUE)[[1]]))
++      unlist(lapply(s$cols, function(cl) c(
++        sprintf("v <- as.character(df[[%s]]); v[trimws(v) %%in%% %s] <- NA", q(cl), vals),
++        sprintf("df[[%s]] <- utils::type.convert(v, as.is = TRUE)", q(cl)))))
++    },
++    filter = sprintf("df <- df[as.logical(with(df, %s)) %%in%% TRUE, , drop = FALSE]", s$expr),
++    derive = sprintf("df[[%s]] <- with(df, %s)", q(s$name), s$expr),
++    rename = sprintf("names(df)[names(df) == %s] <- %s", q(s$from), q(s$to)),
++    drop   = sprintf("df <- df[, setdiff(names(df), %s), drop = FALSE]", q(s$cols)),
++    sort   = sprintf("df <- df[order(%s), , drop = FALSE]", paste0("df[[", vapply(s$cols, q, ""), "]]", collapse = ", ")),
++    edit   = sprintf("df[[%s]][%d] <- %s", q(s$col), as.integer(s$row), if(grepl("^-?[0-9.eE+-]+$", trimws(s$value))) trimws(s$value) else q(s$value)),
++    sprintf("# unknown step: %s", s$type)
++  )
++}
++
++#' Short human readable description of a step
++#' @param s list describing the step
++#' @return a single character
++#' @keywords internal
++dm_step_label <- function(s){
++  switch(s$type,
++    numeric = paste("Convert to numeric:", paste(s$cols, collapse = ", ")),
++    na      = paste0("Set to missing (", s$values, "): ", paste(s$cols, collapse = ", ")),
++    filter  = paste("Keep rows where:", s$expr),
++    derive  = paste0("New column ", s$name, " = ", s$expr),
++    rename  = paste0("Rename ", s$from, " -> ", s$to),
++    drop    = paste("Drop:", paste(s$cols, collapse = ", ")),
++    sort    = paste("Sort by:", paste(s$cols, collapse = ", ")),
++    edit    = paste0("Edit cell: row ", s$row, ", ", s$col, " = ", s$value),
++    s$type
++  )
++}
++
++#' Guess which source column belongs to which standard column
++#' @param cols character vector with the column names of the data
++#' @return named character vector (names are standard columns, values are source columns or "")
++#' @keywords internal
++dm_guess_map <- function(cols){
++  low <- tolower(cols)
++  out <- vapply(names(dm_aliases), function(std){
++    hit <- match(dm_aliases[[std]], low)
++    hit <- hit[!is.na(hit)]
++    if(length(hit) > 0) cols[hit[1]] else ""
++  }, character(1))
++  out
++}
++
++#' Rename columns to the standard names
++#'
++#' A column that already has a standard name, but is not the mapped one, is renamed to `<name>_orig`.
++#' @param df data.frame
++#' @param map named character vector (standard name = source column), empty strings are skipped
++#' @return data.frame with renamed columns
++#' @keywords internal
++dm_map_columns <- function(df, map){
++  nm  <- names(df)
++  new <- nm
++  for(std in names(map)){
++    src <- map[[std]]
++    if(is.null(src) || is.na(src) || !nzchar(src) || !src %in% nm) next
++    idx <- match(src, nm)
++    clash <- which(nm == std & seq_along(nm) != idx)
++    if(length(clash) > 0) new[clash] <- paste0(std, "_orig")
++    new[idx] <- std
++  }
++  names(df) <- make.unique(new, sep = "_")
++  df
++}
++
++#' Basic checks on a dataset that will be used in nlmixr2
++#'
++#' @param df data.frame after column mapping
++#' @return data.frame with columns Check, Status (ok/warning/error) and Detail
++#' @keywords internal
++dm_check <- function(df){
++  out <- list()
++  add <- function(check, status, detail = "") out[[length(out) + 1]] <<- data.frame(Check = check, Status = status, Detail = detail, stringsAsFactors = FALSE)
++  req <- c("ID", "TIME", "DV")
++  miss <- setdiff(req, names(df))
++  if(length(miss) > 0) add("Required columns", "error", paste("missing:", paste(miss, collapse = ", "))) else add("Required columns", "ok", "ID, TIME and DV present")
++  if(nrow(df) == 0){
++    add("Rows", "error", "no rows left")
++    return(do.call(rbind, out))
++  }
++  for(cl in intersect(req, names(df))){
++    if(!is.numeric(df[[cl]])) add(paste(cl, "numeric"), "error", "column is not numeric, convert it in the Transform tab")
++  }
++  if("ID" %in% names(df)){
++    add("Subjects", "ok", paste(length(unique(df$ID)), "subjects,", nrow(df), "rows"))
++    if(anyNA(df$ID)) add("ID missing", "error", paste(sum(is.na(df$ID)), "rows without ID"))
++  }
++  if("TIME" %in% names(df)){
++    if(anyNA(df$TIME)) add("TIME missing", "error", paste(sum(is.na(df$TIME)), "rows without TIME"))
++    if("ID" %in% names(df) && is.numeric(df$TIME)){
++      bad <- tapply(df$TIME, df$ID, function(x) any(diff(x[!is.na(x)]) < 0))
++      if(any(bad, na.rm = TRUE)) add("Time order", "error", paste("TIME decreases within ID for", sum(bad, na.rm = TRUE), "subject(s), sort by ID and TIME"))
++      else add("Time order", "ok", "TIME is non-decreasing within each ID")
++    }
++  }
++  if(all(c("DV") %in% names(df))){
++    isobs <- if("EVID" %in% names(df)) df$EVID %in% 0 else if("AMT" %in% names(df)) (is.na(df$AMT) | df$AMT %in% 0) else rep(TRUE, nrow(df))
++    nmiss <- sum(isobs & is.na(df$DV))
++    if(nmiss > 0) add("DV on observation rows", "warning", paste(nmiss, "observation rows have a missing DV (drop them or set EVID/MDV)"))
++    else add("DV on observation rows", "ok", "no missing DV on observation rows")
++  }
++  if(!"EVID" %in% names(df) && !"AMT" %in% names(df)) add("Dosing records", "warning", "no AMT or EVID column, only observations present")
++  if(all(c("ID", "TIME") %in% names(df))){
++    keys <- df[intersect(c("ID", "TIME", "EVID"), names(df))]
++    nd   <- sum(duplicated(keys))
++    if(nd > 0) add("Duplicate records", "warning", paste(nd, "rows repeat the same ID/TIME/EVID"))
++  }
++  chars <- names(df)[vapply(df, function(x) is.character(x) || is.factor(x), logical(1))]
++  if(length(chars) > 0) add("Text columns", "warning", paste("not numeric:", paste(chars, collapse = ", "), "(fine unless used as covariates)"))
++  do.call(rbind, out)
++}
++
++#' Create a script that reproduces the dataset from the source file
++#'
++#' @param steps list of steps
++#' @param src list with `name`, `sheet`, `na`, `sep` describing the source file
++#' @param map named character vector with the column mapping
++#' @param outname name of the dataset that is saved
++#' @return character vector with the lines of the script
++#' @keywords internal
++dm_script <- function(steps, src, map, outname = "dataset"){
++  map <- map[!is.na(map) & nzchar(map) & map != names(map)]
++  c(sprintf("# Created by shinyMixR Data tab on %s", format(Sys.time(), "%Y-%m-%d %H:%M")),
++    sprintf("# Source file: %s", src$name),
++    "",
++    dm_read_code(src),
++    "",
++    if(length(steps) > 0) unlist(lapply(seq_along(steps), function(i) c(sprintf("# Step %d: %s", i, dm_step_label(steps[[i]])), dm_step_code(steps[[i]])))),
++    if(length(map) > 0) c("", "# Column mapping (an existing column with a standard name is kept as <name>_orig)",
++      unlist(lapply(seq_along(map), function(i){
++        std <- names(map)[i]; src <- unname(map[i])
++        c(sprintf("if (%s %%in%% names(df)) names(df)[names(df) == %s] <- %s", deparse(std), deparse(std), deparse(paste0(std, "_orig"))),
++          sprintf("names(df)[names(df) == %s] <- %s", deparse(src), deparse(std)))
++      }))),
++    "",
++    sprintf("saveRDS(df, %s)", deparse(paste0(outname, ".rds"))))
++}
++
++#' Make a valid dataset name from a file name
++#'
++#' The dataset name is used in the model file (`data = "name"`), so it has to be a valid R name.
++#' @param x character with a file name without extension
++#' @return a single character
++#' @keywords internal
++dm_safe_name <- function(x){
++  x <- gsub("[^A-Za-z0-9_.]", "_", x)
++  if(!grepl("^[A-Za-z]", x)) x <- paste0("d_", x)
++  x
++}
+diff --git a/R/model_builder.r b/R/model_builder.r
+new file mode 100644
+index 0000000..16e5810
+--- /dev/null
++++ b/R/model_builder.r
+@@ -0,0 +1,78 @@
++#------------------------------------------ model_builder ------------------------------------------
++# Code generation for the "New model" dialog: builds a shinyMixR model file from a few choices.
++# Pure R (no shiny) so it can be tested without the app.
++
++#' Default values of the structure options for the model builder
++#' @return a list with the available choices
++#' @keywords internal
++mb_choices <- function(){
++  list(ncmt = c("1 compartment" = 1, "2 compartments" = 2, "3 compartments" = 3),
++       abs  = c("Oral, first order absorption" = "fo", "IV bolus" = "iv"),
++       solver = c("linCmt() closed form" = "lin", "ODE" = "ode"),
++       err  = c("Additive" = "add", "Proportional" = "prop", "Combined (add + prop)" = "comb", "Log-normal" = "lnorm"),
++       est  = c("saem", "focei", "foce", "nlme"))
++}
++
++#' Names of the parameters that are available for between subject variability
++#' @param ncmt number of compartments
++#' @param abs absorption type ("fo" or "iv")
++#' @return character vector with parameter names (cl, v, ka, q, vp, q2, vp2)
++#' @keywords internal
++mb_params <- function(ncmt = 1, abs = "fo"){
++  ncmt <- as.integer(ncmt)
++  c("cl", "v", if(abs == "fo") "ka", if(ncmt >= 2) c("q", "vp"), if(ncmt >= 3) c("q2", "vp2"))
++}
++
++#' Generate the code of a model file
++#'
++#' @param spec list with: `name` (function name, equals the file name without extension), `data`, `desc`, `ref`, `imp`,
++#'   `est`, `ncmt` (1-3), `abs` ("fo" or "iv"), `solver` ("lin" or "ode"), `err` ("add","prop","comb","lnorm"),
++#'   `bsv` (character vector of parameters with between subject variability) and `init` (named list with typical values
++#'   on the natural scale, for the parameters in \code{mb_params}).
++#' @return character vector with the lines of the model file
++#' @keywords internal
++mb_code <- function(spec){
++  ncmt <- as.integer(spec$ncmt %||% 1)
++  abs  <- spec$abs %||% "fo"
++  solv <- spec$solver %||% "lin"
++  err  <- spec$err %||% "add"
++  pars <- mb_params(ncmt, abs)
++  defi <- list(cl = 1, v = 10, ka = 1, q = 1, vp = 10, q2 = 0.5, vp2 = 20)
++  init <- utils::modifyList(defi, spec$init %||% list())
++  bsv  <- intersect(if(is.null(spec$bsv)) c("cl", "v", if(abs == "fo") "ka") else spec$bsv, pars)
++  q    <- function(x) paste0("\"", gsub("\"", "\\\\\"", x), "\"")
++
++  # initial estimates and parameter definitions
++  ini <- unlist(lapply(pars, function(p) sprintf("    t%s <- log(%s)", p, format(init[[p]], scientific = FALSE))))
++  ini <- c(ini, unlist(lapply(bsv, function(p) sprintf("    eta.%s ~ 0.3", p))))
++  ini <- c(ini, switch(err,
++    add = "    add.err <- 0.1", prop = "    prop.err <- 0.1", comb = c("    add.err <- 0.1", "    prop.err <- 0.1"),
++    lnorm = "    lnorm.sd <- 0.2"))
++  defs <- vapply(pars, function(p) sprintf("    %s <- exp(t%s%s)", p, p, if(p %in% bsv) paste0(" + eta.", p) else ""), character(1))
++  errt <- switch(err, add = "add(add.err)", prop = "prop(prop.err)", comb = "add(add.err) + prop(prop.err)", lnorm = "lnorm(lnorm.sd)")
++
++  if(solv == "lin"){
++    body <- c(defs, sprintf("    linCmt() ~ %s", errt))
++  }else{
++    cen  <- "central"
++    dd   <- c(if(abs == "fo") "    d/dt(depot) = -ka * depot",
++              sprintf("    d/dt(central) = %s- cl / v * central%s%s", if(abs == "fo") "ka * depot " else "",
++                      if(ncmt >= 2) " - q / v * central + q / vp * periph1" else "",
++                      if(ncmt >= 3) " - q2 / v * central + q2 / vp2 * periph2" else ""))
++    if(ncmt >= 2) dd <- c(dd, "    d/dt(periph1) = q / v * central - q / vp * periph1")
++    if(ncmt >= 3) dd <- c(dd, "    d/dt(periph2) = q2 / v * central - q2 / vp2 * periph2")
++    body <- c(defs, dd, "    cp = central / v", sprintf("    cp ~ %s", errt))
++  }
++  c(sprintf("%s <- function() {", spec$name),
++    sprintf("  data = %s", q(spec$data %||% "")),
++    sprintf("  desc = %s", q(spec$desc %||% "")),
++    sprintf("  ref  = %s", q(spec$ref %||% "")),
++    sprintf("  imp  = %s", spec$imp %||% 1),
++    sprintf("  est  = %s", q(spec$est %||% "saem")),
++    "  ini({", ini, "  })",
++    "  model({", body, "  })",
++    "}")
++}
++
++# fallback for NULL values (also in R < 4.4)
++`%||%` <- function(x, y) if(is.null(x) || length(x) == 0) y else x
+diff --git a/R/module_compare.R b/R/module_compare.R
+new file mode 100644
+index 0000000..64a1151
+--- /dev/null
++++ b/R/module_compare.R
+@@ -0,0 +1,88 @@
++#------------------------------------------ module_compare_ui ------------------------------------------
++#' Model comparison module for UI
++#'
++#' @description Shiny module to compare models in tables: fit summary (OFV, AIC, BIC, likelihood ratio test)
++#' and parameter estimates side by side.
++#'
++#' @param id Module id
++#'
++#' @export
++#' @return A list of html tags used for th UI of the app
++module_compare_ui <- function(id) {
++  ns <- NS(id)
++  tagList(
++    fluidRow(
++      box(width = 3, title = "Settings", status = "lightblue", solidHeader = TRUE,
++        selectInput(ns("cmpLst"), "Models to compare (at least two)", "", multiple = TRUE, size = 10, selectize = FALSE),
++        selectInput(ns("cmpRef"), "Reference model", ""),
++        checkboxInput(ns("cmpDiff"), "Show % difference with reference", TRUE),
++        checkboxInput(ns("cmpBsv"), "Include BSV (CV%)", FALSE),
++        checkboxInput(ns("cmpBt"), "Back-transformed estimates", FALSE),
++        checkboxInput(ns("cmpKey"), "Match names ignoring a leading t/l (tcl = lcl)", TRUE),
++        actionButton(ns("cmpRefresh"), "Refresh", icon = icon("arrows-rotate"))
++      ),
++      tabBox(width = 9, title = "", id = ns("cmptabs"),
++        tabPanel("Fit summary",
++          DT::DTOutput(ns("sumtbl")),
++          helpText("dOFV, dAIC and dBIC are the model minus the reference (negative is better). The likelihood ratio test compares the reference with a model that has more estimated parameters and is only valid for nested models with the same data and estimation method. OFV values from different methods or data are not comparable."),
++          downloadButton(ns("dlsum"), "Download csv")
++        ),
++        tabPanel("Parameters",
++          DT::DTOutput(ns("partbl")),
++          helpText("Estimates and %RSE of every model next to each other. The difference is the percentage change relative to the reference model."),
++          downloadButton(ns("dlpar"), "Download csv")
++        )
++      )
++    )
++  )
++}
++
++#------------------------------------------ module_compare_server ------------------------------------------
++#' Model comparison module for server
++#'
++#' @param id Module id
++#' @param r reactive values object that is defined top-level
++#'
++#' @export
++#' @return No return value, called for side effects
++module_compare_server <- function(id, r) {
++  moduleServer(id, function(input, output, session) {
++    proj <- reactiveVal(NULL)
++    refresh <- function(){
++      p <- get_proj(r$this_wd)
++      proj(p)
++      withres <- names(p)[vapply(p, function(x) !is.null(x$results), logical(1)) & names(p) != "meta"]
++      updateSelectInput(session, "cmpLst", choices = sort(withres), selected = intersect(isolate(input$cmpLst), withres))
++    }
++    observeEvent(r$active_tab, {if(identical(r$active_tab, "cmp")) refresh()}, ignoreInit = TRUE)
++    observeEvent(input$cmpRefresh, refresh())
++    observe({
++      sel <- input$cmpLst
++      updateSelectInput(session, "cmpRef", choices = sel, selected = if(isTRUE(isolate(input$cmpRef) %in% sel)) isolate(input$cmpRef) else sel[1])
++    })
++
++    summ <- reactive({
++      req(length(input$cmpLst) >= 2, input$cmpRef, proj())
++      cmp_summary(proj(), input$cmpLst, input$cmpRef, r$this_wd)
++    })
++    pars <- reactive({
++      req(length(input$cmpLst) >= 2, input$cmpRef, proj())
++      cmp_params(proj(), input$cmpLst, input$cmpRef, backt = input$cmpBt, bsv = input$cmpBsv, keymatch = input$cmpKey, diff = input$cmpDiff)
++    })
++
++    output$sumtbl <- DT::renderDT({
++      d  <- summ()
++      DT::datatable(d, rownames = FALSE, options = list(dom = "t", pageLength = 50, scrollX = TRUE)) %>%
++        DT::formatRound(intersect(c("OFV", "dOFV", "AIC", "dAIC", "BIC", "dBIC", "CondNr", "Runtime"), names(d)), 2) %>%
++        DT::formatSignif("LRT_p", 3)
++    })
++    output$partbl <- DT::renderDT({
++      d <- pars()
++      num <- names(d)[vapply(d, is.numeric, logical(1))]
++      DT::datatable(d, rownames = FALSE, options = list(dom = "t", pageLength = 100, scrollX = TRUE)) %>%
++        DT::formatSignif(num, 4)
++    })
++    output$dlsum <- downloadHandler(filename = function() "model_comparison_fit.csv", content = function(file) utils::write.csv(summ(), file, row.names = FALSE))
++    output$dlpar <- downloadHandler(filename = function() "model_comparison_parameters.csv", content = function(file) utils::write.csv(pars(), file, row.names = FALSE))
++  })
++}
+diff --git a/R/module_data.R b/R/module_data.R
+new file mode 100644
+index 0000000..c75802e
+--- /dev/null
++++ b/R/module_data.R
+@@ -0,0 +1,282 @@
++#------------------------------------------ module_data_ui ------------------------------------------
++#' Data import and transformation module for UI
++#'
++#' @description Shiny module to load a dataset (csv, text, excel, xpt, sas7bdat or rds), transform it,
++#' map the columns to the standard names and save it in the data folder of the project.
++#'
++#' @param id Module id
++#'
++#' @export
++#' @return A list of html tags used for th UI of the app
++module_data_ui <- function(id) {
++  ns <- NS(id)
++  cond <- function(inp, vals) sprintf("[%s].indexOf(input['%s']) > -1", paste0("'", vals, "'", collapse = ","), ns(inp))
++  tagList(
++    fluidRow(
++      tabBox(width = 4, title = "", id = ns("datatabs"),
++        #---- 1. source
++        tabPanel("1 Source",
++          radioButtons(ns("srctype"), NULL, c("Upload a file" = "upload", "Project dataset" = "project"), inline = TRUE),
++          conditionalPanel(cond("srctype", "upload"),
++            fileInput(ns("file"), "File (csv, txt, xlsx, xls, xpt, sas7bdat, rds)", accept = paste0(".", dm_exts)),
++            fluidRow(
++              column(6, selectInput(ns("sep"), "Delimiter (text files)", c("auto" = "auto", "comma" = ",", "semicolon" = ";", "tab" = "\t", "pipe" = "|"))),
++              column(6, textInput(ns("sheet"), "Excel sheet (name or number)", "1"))
++            ),
++            textInput(ns("nas"), "Read as missing (comma separated, empty is always missing)", ".,NA")
++          ),
++          conditionalPanel(cond("srctype", "project"),
++            selectInput(ns("projds"), "Dataset in the data folder of the project", choices = ""),
++            actionButton(ns("refresh"), "Refresh list", icon = icon("rotate"))
++          ),
++          br(), br(),
++          actionButton(ns("load"), "Load data", icon = icon("upload")),
++          hr(),
++          verbatimTextOutput(ns("srcinfo"))
++        ),
++        #---- 2. transform
++        tabPanel("2 Transform",
++          selectInput(ns("stype"), "Add a step",
++                      c("Convert columns to numeric" = "numeric", "Set values to missing" = "na", "Keep rows where..." = "filter",
++                        "New column" = "derive", "Rename a column" = "rename", "Drop columns" = "drop", "Sort rows" = "sort")),
++          conditionalPanel(cond("stype", c("numeric", "na", "drop", "sort")),
++            selectInput(ns("scols"), "Column(s)", choices = "", multiple = TRUE)),
++          conditionalPanel(cond("stype", "na"),
++            textInput(ns("svalues"), "Values to set to missing (comma separated)", ".,NA,-99")),
++          conditionalPanel(cond("stype", "filter"),
++            textInput(ns("sexpr_f"), "Condition (rows where TRUE are kept)", "", placeholder = "EVID == 1 | !is.na(DV)")),
++          conditionalPanel(cond("stype", "derive"),
++            textInput(ns("sname"), "Name of the new (or overwritten) column", ""),
++            textInput(ns("sexpr_d"), "Expression", "", placeholder = "ave(TIME, ID, FUN = function(x) x - min(x))"),
++            tags$div(style = "color:#888; font-size:12px; margin:-8px 0 10px 0; line-height:1.5;",
++              tags$div(tags$b("Operators: "), "+  -  *  /  ^  %%(modulo)  %/%(integer division)  log()  exp()  sqrt()  abs()  round(x, 2)"),
++              tags$div(tags$b("Compare / logic: "), "==  !=  <  >  <=  >=  &  |  !  is.na()  %in% c(1, 2)"),
++              tags$div(tags$b("Conditional: "), "ifelse(DV > 0, DV, NA)"),
++              tags$div(tags$b("Per subject: "), "ave(TIME, ID, FUN = min)  |  cumsum(AMT)"),
++              tags$div(tags$b("Text: "), "paste(STUDY, ID, sep = \"-\")  |  paste0(\"S\", ID)  |  as.numeric(...)")
++            )),
++          conditionalPanel(cond("stype", "rename"),
++            selectInput(ns("sfrom"), "Column", choices = ""),
++            textInput(ns("sto"), "New name", "")),
++          helpText("Expressions use the column names directly (base R, e.g. ifelse, ave, cumsum, as.numeric)."),
++          actionButton(ns("addstep"), "Add step", icon = icon("plus")),
++          hr(),
++          strong("Steps (replayed in this order on the loaded data)"),
++          tableOutput(ns("steps")),
++          fluidRow(
++            column(4, selectInput(ns("delidx"), "Step no.", choices = "")),
++            column(8, br(), actionButton(ns("delstep"), "Remove step"), actionButton(ns("undo"), "Undo last"), actionButton(ns("clear"), "Clear all"))
++          ),
++          helpText("Cell edits made in the table on the right are added as steps as well.")
++        ),
++        #---- 3. columns
++        tabPanel("3 Columns",
++          helpText("Choose which of your columns is the standard (NONMEM style) column. Leave empty to keep a column as is."),
++          uiOutput(ns("mapui")),
++          textOutput(ns("mapwarn"))
++        ),
++        #---- 4. save
++        tabPanel("4 Save",
++          textInput(ns("outname"), "Dataset name", ""),
++          helpText("Use this name in the model file, e.g. data = \"name\". The data are saved as name.rds in the data folder of the project, together with name.transform.R that reproduces the steps."),
++          checkboxInput(ns("wcsv"), "Also write a csv file", FALSE),
++          checkboxInput(ns("force"), "Save even if the checks show errors", FALSE),
++          actionButton(ns("save"), "Save to project", icon = icon("floppy-disk"))
++        )
++      ),
++      tabBox(width = 8, title = "", id = ns("datatabs2"),
++        tabPanel("Transformed data", helpText("Double-click a cell to edit it."), DT::DTOutput(ns("tbl"))),
++        tabPanel("Data after column mapping", DT::DTOutput(ns("tblm"))),
++        tabPanel("Checks", DT::DTOutput(ns("chk"))),
++        tabPanel("Script", verbatimTextOutput(ns("script")))
++      )
++    )
++  )
++}
++
++#------------------------------------------ module_data_server ------------------------------------------
++#' Data import and transformation module for server
++#'
++#' @param id Module id
++#' @param r reactive values object that is defined top-level
++#'
++#' @export
++#' @return No return value, called for side effects
++module_data_server <- function(id, r) {
++  moduleServer(id, function(input, output, session) {
++    ns <- session$ns
++    rv <- reactiveValues(raw = NULL, steps = list(), src = NULL)
++    datadir <- function() file.path(r$this_wd, "data")
++
++    # List of datasets in the project
++    refresh_ds <- function(){
++      f <- list.files(datadir(), pattern = "\\.(rds|csv)$", ignore.case = TRUE)
++      updateSelectInput(session, "projds", choices = f)
++    }
++    observeEvent(r$active_tab, {if(identical(r$active_tab, "data")) refresh_ds()}, ignoreInit = TRUE)
++    observeEvent(input$refresh, refresh_ds())
++
++    # Load data
++    observeEvent(input$load, {
++      na <- unique(c("", trimws(strsplit(input$nas, ",", fixed = TRUE)[[1]])))
++      if(input$srctype == "upload"){
++        req(input$file)
++        path <- input$file$datapath
++        nm   <- input$file$name
++      }else{
++        req(input$projds)
++        path <- file.path(datadir(), input$projds)
++        nm   <- input$projds
++      }
++      sheet <- suppressWarnings(as.numeric(input$sheet))
++      if(is.na(sheet)) sheet <- input$sheet
++      res <- tryCatch(dm_read(path, ext = tolower(tools::file_ext(nm)), sheet = sheet, na = na, sep = input$sep), error = function(e) e)
++      if(inherits(res, "error")){
++        myalert(paste("Could not read the data:", conditionMessage(res)), type = "error")
++        return()
++      }
++      rv$raw   <- res
++      rv$steps <- list()
++      rv$src   <- list(name = nm, sheet = sheet, na = na, sep = input$sep)
++      updateTextInput(session, "outname", value = dm_safe_name(tools::file_path_sans_ext(nm)))
++    })
++
++    output$srcinfo <- renderText({
++      if(is.null(rv$raw)) "No data loaded" else sprintf("%s\n%d rows x %d columns loaded", rv$src$name, nrow(rv$raw), ncol(rv$raw))
++    })
++
++    # Transformed data (replay of all steps)
++    tr   <- reactive({req(rv$raw); dm_apply_steps(rv$raw, rv$steps)})
++    cols <- reactive(names(tr()$data))
++    observe({
++      cl  <- cols()
++      cur <- isolate(input$scols)
++      updateSelectInput(session, "scols", choices = cl, selected = cur[cur %in% cl])
++      updateSelectInput(session, "sfrom", choices = cl)
++    })
++
++    # Add, remove steps
++    observeEvent(input$addstep, {
++      req(rv$raw)
++      s <- switch(input$stype,
++        numeric = list(type = "numeric", cols = input$scols),
++        na      = list(type = "na", cols = input$scols, values = input$svalues),
++        filter  = list(type = "filter", expr = input$sexpr_f),
++        derive  = list(type = "derive", name = trimws(input$sname), expr = input$sexpr_d),
++        rename  = list(type = "rename", from = input$sfrom, to = trimws(input$sto)),
++        drop    = list(type = "drop", cols = input$scols),
++        sort    = list(type = "sort", cols = input$scols))
++      if(input$stype %in% c("numeric", "na", "drop", "sort") && length(input$scols) == 0){
++        myalert("Select at least one column", type = "error")
++        return()
++      }
++      new <- c(rv$steps, list(s))
++      res <- dm_apply_steps(rv$raw, new)
++      if(!is.null(res$error)){
++        myalert(res$error, type = "error")
++        return()
++      }
++      rv$steps <- new
++    })
++    observeEvent(input$tbl_cell_edit, {
++      info <- input$tbl_cell_edit
++      d    <- tr()$data
++      s    <- list(type = "edit", row = as.integer(info$row), col = names(d)[info$col + 1], value = as.character(info$value))
++      new  <- c(rv$steps, list(s))
++      res  <- dm_apply_steps(rv$raw, new)
++      if(!is.null(res$error)){
++        myalert(res$error, type = "error")
++        DT::reloadData(DT::dataTableProxy("tbl"), resetPaging = FALSE)
++        return()
++      }
++      rv$steps <- new
++    })
++    observe(updateSelectInput(session, "delidx", choices = seq_along(rv$steps)))
++    observeEvent(input$delstep, {
++      req(length(rv$steps) > 0, input$delidx)
++      new <- rv$steps[-as.integer(input$delidx)]
++      res <- dm_apply_steps(rv$raw, new)
++      if(!is.null(res$error)) myalert(paste("Removing this step breaks a later step.", res$error), type = "error") else rv$steps <- new
++    })
++    observeEvent(input$undo, {req(length(rv$steps) > 0); rv$steps <- rv$steps[-length(rv$steps)]})
++    observeEvent(input$clear, rv$steps <- list())
++
++    output$steps <- renderTable({
++      if(length(rv$steps) == 0) return(data.frame(Step = integer(0), Description = character(0)))
++      data.frame(Step = seq_along(rv$steps), Description = vapply(rv$steps, dm_step_label, character(1)))
++    })
++
++    # Column mapping
++    output$mapui <- renderUI({
++      req(rv$raw)
++      cl    <- cols()
++      guess <- dm_guess_map(cl)
++      tagList(lapply(dm_std_cols, function(std){
++        cur <- isolate(input[[paste0("map_", std)]])
++        sel <- if(!is.null(cur) && cur %in% c("", cl)) cur else guess[[std]]
++        selectInput(ns(paste0("map_", std)), std, choices = c("", cl), selected = sel)
++      }))
++    })
++    mapv <- reactive({
++      vapply(dm_std_cols, function(std){
++        v <- input[[paste0("map_", std)]]
++        if(is.null(v)) "" else v
++      }, character(1))
++    })
++    output$mapwarn <- renderText({
++      mv <- mapv()
++      mv <- mv[nzchar(mv)]
++      if(anyDuplicated(mv) > 0) paste("Warning: the same column is used for more than one standard column:", paste(unique(mv[duplicated(mv)]), collapse = ", ")) else ""
++    })
++    mapped <- reactive({req(rv$raw); dm_map_columns(tr()$data, mapv())})
++    checks <- reactive(dm_check(mapped()))
++
++    # Output
++    output$tbl <- DT::renderDT({
++      DT::datatable(tr()$data, rownames = FALSE, editable = "cell", filter = "top",
++                    options = list(pageLength = 15, scrollX = TRUE, stateSave = TRUE))
++    })
++    output$tblm <- DT::renderDT({
++      DT::datatable(mapped(), rownames = FALSE, filter = "top", options = list(pageLength = 15, scrollX = TRUE))
++    })
++    output$chk <- DT::renderDT({
++      DT::datatable(checks(), rownames = FALSE, options = list(dom = "t", pageLength = 50)) %>%
++        DT::formatStyle("Status", backgroundColor = DT::styleEqual(c("ok", "warning", "error"), c("#d4edda", "#fff3cd", "#f8d7da")))
++    })
++    output$script <- renderText({
++      req(rv$src)
++      paste(dm_script(rv$steps, rv$src, mapv(), trimws(input$outname)), collapse = "\n")
++    })
++
++    # Save to project
++    do_save <- function(){
++      nm <- trimws(input$outname)
++      d  <- mapped()
++      dir.create(datadir(), showWarnings = FALSE, recursive = TRUE)
++      saveRDS(d, file.path(datadir(), paste0(nm, ".rds")))
++      if(isTRUE(input$wcsv)) utils::write.csv(d, file.path(datadir(), paste0(nm, ".csv")), row.names = FALSE, na = "")
++      writeLines(dm_script(rv$steps, rv$src, mapv(), nm), file.path(datadir(), paste0(nm, ".transform.R")))
++      refresh_ds()
++      myalert(paste0("Saved ", nm, ".rds in the data folder of the project. Use data = \"", nm, "\" in the model file."), type = "success")
++    }
++    observeEvent(input$save, {
++      req(rv$raw)
++      nm <- trimws(input$outname)
++      if(!grepl("^[A-Za-z][A-Za-z0-9_.]*$", nm)){
++        myalert("The dataset name must start with a letter and may only contain letters, numbers, '_' and '.'", type = "error")
++        return()
++      }
++      if(any(checks()$Status == "error") && !isTRUE(input$force)){
++        myalert("The checks show errors (see the Checks tab). Fix them or tick 'Save even if the checks show errors'.", type = "error")
++        return()
++      }
++      if(file.exists(file.path(datadir(), paste0(nm, ".rds")))){
++        showModal(modalDialog(title = "Overwrite?", paste0(nm, ".rds already exists in the data folder of the project. Overwrite it?"),
++                              footer = tagList(modalButton("Cancel"), actionButton(ns("save_ok"), "Overwrite"))))
++      }else{
++        do_save()
++      }
++    })
++    observeEvent(input$save_ok, {removeModal(); do_save()})
++  })
++}
+diff --git a/R/module_edit.R b/R/module_edit.R
+index 7567d7d..8c47053 100644
+--- a/R/module_edit.R
++++ b/R/module_edit.R
+@@ -46,29 +46,115 @@ module_edit_server <- function(id, r, settings) {
+       shinyAce::updateAceEditor(session,"editor",value=paste(readLines(r$proj_obj[[input$editLst]]$model),collapse="\n"))
+     },ignoreInit=TRUE)
+ 
+-    # New model
++    # New model: either build a model from options or use one of the templates
+     newmodmodal <- function(){
+-      ns <- session$ns
+-      modalDialog(title="New model",easyClose = TRUE,fade=FALSE,
+-                         textInput(ns("namenew"),"Name new model",value=""),
+-                         selectInput(ns("templnew"),"template",c("pk.1cmt.closed","pk.1cmt.des")),
+-                         actionButton(ns("newgo"), "Go",icon=icon("play")))
++      ns  <- session$ns
++      ch  <- mb_choices()
++      dss <- unique(tools::file_path_sans_ext(list.files(paste0(r$this_wd,"/data"), pattern = "\\.(rds|csv)$", ignore.case = TRUE)))
++      cur <- if(isTruthy(input$editLst)) try(r$proj_obj[[input$editLst]]$modeleval$meta$data, silent = TRUE) else NULL
++      if(is.null(cur) || inherits(cur, "try-error") || !cur %in% dss) cur <- dss[1]
++      modalDialog(title = "New model", easyClose = TRUE, fade = FALSE, size = "l",
++        textInput(ns("namenew"), "Name new model", value = incr_mdl(if(isTruthy(input$editLst)) paste0(input$editLst, ".r") else "run1.r", paste0(r$this_wd, "/models"))),
++        radioButtons(ns("newtype"), NULL, c("Build from options" = "build", "Use a template" = "templ"), inline = TRUE),
++        conditionalPanel("input.newtype == 'templ'", ns = ns,
++          selectInput(ns("templnew"), "template", c("pk.1cmt.closed", "pk.1cmt.des"))
++        ),
++        conditionalPanel("input.newtype == 'build'", ns = ns,
++          fluidRow(
++            column(4,
++              radioButtons(ns("newncmt"), "Compartments", ch$ncmt),
++              radioButtons(ns("newabs"), "Administration", ch$abs),
++              radioButtons(ns("newsolver"), "Solver", ch$solver)
++            ),
++            column(4,
++              radioButtons(ns("newerr"), "Residual error", ch$err),
++              selectInput(ns("newest"), "Estimation method", ch$est),
++              selectInput(ns("newdata"), "Dataset (data folder of the project)", dss, selected = cur),
++              textInput(ns("newref"), "Reference model", value = if(isTruthy(input$editLst)) input$editLst else ""),
++              textInput(ns("newdesc"), "Description", value = "")
++            ),
++            column(4,
++              uiOutput(ns("newbsvui")),
++              uiOutput(ns("newinitui"))
++            )
++          ),
++          helpText("BSV: unchecking everything keeps the defaults. Initial values are typical values on the natural scale (the model uses log-transformed parameters). Everything can be edited in the editor afterwards."),
++          verbatimTextOutput(ns("newprev"))
++        ),
++        selectInput(ns("newfrom"), "Take initial estimates from the final estimates of (optional)",
++                    c("None" = "", sub("\\.res\\.rds$", "", list.files(paste0(r$this_wd, "/shinyMixR"), pattern = "res\\.rds$")))),
++        helpText("Only parameters with the same name in the new model are updated; the others keep their value."),
++        footer = tagList(modalButton("Cancel"), actionButton(ns("newgo"), "Create model", icon = icon("play")))
++      )
+     }
+-    observeEvent(input$newmdl,{
+-      # add code to enter new name and for saving the new model
+-      toincr <- ifelse(input$editLst=="","run1.r",paste0(input$editLst,".r"))
+-      updateTextInput(session,"namenew",value=incr_mdl(toincr,"models"))
+-      showModal(newmodmodal())
+-    },ignoreInit=TRUE)
++    output$newbsvui <- renderUI({
++      pars <- mb_params(input$newncmt %||% 1, input$newabs %||% "fo")
++      checkboxGroupInput(session$ns("newbsv"), "Between subject variability on", pars, selected = intersect(c("cl", "v", "ka"), pars), inline = TRUE)
++    })
++    output$newinitui <- renderUI({
++      pars <- mb_params(input$newncmt %||% 1, input$newabs %||% "fo")
++      defi <- list(cl = 1, v = 10, ka = 1, q = 1, vp = 10, q2 = 0.5, vp2 = 20)
++      tagList(strong("Initial values"),
++        actionButton(session$ns("autoinit"), "Estimate from data", icon = icon("wand-magic-sparkles")),
++        helpText("Uses nlmixr2autoinit on the selected dataset"),
++        lapply(pars, function(p) numericInput(session$ns(paste0("newinit_", p)), p, value = defi[[p]], min = 0)))
++    })
++    # Initial values from the data with nlmixr2autoinit (fills the numeric inputs; values can still be changed)
++    observeEvent(input$autoinit, {
++      if(!isTruthy(input$newdata)){ myalert("Select a dataset first", type = "error"); return() }
++      fl <- list.files(paste0(r$this_wd, "/data"), full.names = TRUE, pattern = paste0("^", input$newdata, "\\.(rds|csv)$"), ignore.case = TRUE)
++      if(!length(fl)){ myalert("Dataset not found", type = "error"); return() }
++      shinyWidgets::progressSweetAlert(session = session, id = "autoinitProg", title = "Estimating initial values", value = 50)
++      tab <- try(ai_run(dm_read(fl[1])), silent = TRUE)
++      shinyWidgets::closeSweetAlert(session = session)
++      if(inherits(tab, "try-error") || is.null(tab)){
++        myalert(paste("Initial values could not be estimated:", conditionMessage(attr(tab, "condition"))), type = "error"); return()
++      }
++      est <- ai_map(tab, input$newncmt %||% 1)
++      for(p in names(est)) updateNumericInput(session, paste0("newinit_", p), value = signif(est[[p]], 4))
++      myalert(paste("Initial values updated for:", paste(names(est), collapse = ", ")), type = "success")
++    }, ignoreInit = TRUE)
++    newspec <- reactive({
++      pars <- mb_params(input$newncmt %||% 1, input$newabs %||% "fo")
++      init <- lapply(stats::setNames(pars, pars), function(p) input[[paste0("newinit_", p)]])
++      init <- init[!vapply(init, function(x) is.null(x) || is.na(x) || x <= 0, logical(1))]
++      list(name = sub("\\.[rR]$", "", input$namenew), data = input$newdata, desc = input$newdesc, ref = input$newref, imp = 1,
++           est = input$newest, ncmt = input$newncmt, abs = input$newabs, solver = input$newsolver, err = input$newerr,
++           bsv = input$newbsv, init = init)
++    })
++    output$newprev <- renderText(paste(mb_code(newspec()), collapse = "\n"))
++    observeEvent(input$newmdl,{showModal(newmodmodal())},ignoreInit=TRUE)
+     observeEvent(input$newgo,{
+-        mdl <- try(readLines(system.file(paste0("other/",input$templnew,".r"),package="shinyMixR")))
++        nm   <- sub("\\.[rR]$", "", trimws(input$namenew))
++        file <- paste0(nm, ".r")
++        if(!grepl("^run[0-9]*$", nm)){
++          myalert("A model name has to be 'run' followed by an optional number (e.g. run2), otherwise it will not be listed", type = "error")
++          return()
++        }
++        if(file.exists(paste0(r$this_wd,"/models/",file))){
++          myalert(paste0("Model ", file, " already exists"), type = "error")
++          return()
++        }
++        if(identical(input$newtype, "templ")){
++          mdl <- try(readLines(system.file(paste0("other/",input$templnew,".r"),package="shinyMixR")))
++          if(!"try-error"%in%class(mdl)) mdl <- sub("run1", nm, mdl)
++        }else{
++          mdl <- try(mb_code(newspec()))
++        }
+         if(!"try-error"%in%class(mdl)){
+-          mdl <- sub("run1",sub("\\.[r|R]","",input$namenew),mdl)
+-          writeLines(mdl,paste0(r$this_wd,"/models/",input$namenew))
++          dir.create(paste0(r$this_wd,"/models"), showWarnings = FALSE)
++          writeLines(mdl,paste0(r$this_wd,"/models/",file))
++          if(isTruthy(input$newfrom)){
++            mpath <- paste0(r$this_wd,"/models/",file)
++            ures  <- try(update_inits(readLines(mpath), paste0(r$this_wd,"/shinyMixR/",input$newfrom,".res.rds"), mpath))
++            if("try-error"%in%class(ures)) myalert(paste0("Model created, but the initial estimates of ",input$newfrom," could not be applied"), type = "warning")
++          }
+           r$proj_obj <- get_proj(r$this_wd)
+-          updateSelectInput(session,"editLst",choices = names(r$proj_obj)[names(r$proj_obj)!="meta"],selected=sub("\\.[r|R]","",input$namenew))
+-          shinyAce::updateAceEditor(session,"editor",value=paste(readLines(paste0(r$this_wd,"/models/",input$namenew)),collapse="\n"))
++          updateSelectInput(session,"editLst",choices = names(r$proj_obj)[names(r$proj_obj)!="meta"],selected=nm)
++          shinyAce::updateAceEditor(session,"editor",value=paste(readLines(paste0(r$this_wd,"/models/",file)),collapse="\n"))
+           removeModal()
++        }else{
++          myalert("The model could not be created", type = "error")
+         }
+     })
+ 
+@@ -111,17 +197,23 @@ module_edit_server <- function(id, r, settings) {
+     observeEvent(input$updinit,{showModal(initmodal())},ignoreInit = TRUE)
+     observeEvent(input$goupdate,{
+       if(isTruthy(input$finest) && isTruthy(input$tosave)){
++        outnm <- paste0(sub("\\.[rR]$", "", trimws(input$tosave)), ".r")
++        if(!grepl("^run[0-9]*\\.r$", outnm) || file.exists(paste0(r$this_wd,"/models/",outnm))){
++          myalert("Use a new model name like run3 (it may not exist yet)", type = "error")
++          return()
++        }
++        updateTextInput(session, "tosave", value = outnm)
+         shinyWidgets::progressSweetAlert(session=session,id="updateInitProg",title="Updating initial estimates",value = 50)
+         res <- try(update_inits(readLines(paste0(r$this_wd,"/models/",input$finest,".r")),
+                                 paste0(r$this_wd,"/shinyMixR/",input$finest,".res.rds"),
+-                                paste0(r$this_wd,"/models/",input$tosave)))
++                                paste0(r$this_wd,"/models/",outnm)))
+         shinyWidgets::closeSweetAlert(session = session)
+         if("try-error"%in%class(res)){
+           myalert(res,type = "error")
+         }else{
+           r$proj_obj <- get_proj(r$this_wd)
+-          updateSelectInput(session,"editLst",choices = names(r$proj_obj)[names(r$proj_obj)!="meta"],selected=sub("\\.[r|R]","",input$tosave))
+-          shinyAce::updateAceEditor(session,"editor",value=paste(readLines(r$proj_obj[[sub("\\.[r|R]","",input$tosave)]]$model),collapse="\n"))
++          updateSelectInput(session,"editLst",choices = names(r$proj_obj)[names(r$proj_obj)!="meta"],selected=sub("\\.[rR]$","",outnm))
++          shinyAce::updateAceEditor(session,"editor",value=paste(readLines(r$proj_obj[[sub("\\.[rR]$","",outnm)]]$model),collapse="\n"))
+           myalert("Initials updated",type = "success")
+         }
+       }else{
+diff --git a/R/run_shinymixr.r b/R/run_shinymixr.r
+index c91ac0f..64555eb 100644
+--- a/R/run_shinymixr.r
++++ b/R/run_shinymixr.r
+@@ -49,9 +49,11 @@ run_shinymixr <- function(wd = getwd(), ...){
+       sidebar = dashboardSidebar(status="lightblue", elevation = 1,
+                                   sidebarMenu(id="tabs", 
+                                     menuItem('Model overview', tabName='overview', icon=icon('table')),
++                                    menuItem('Data import', tabName='data', icon=icon('file-import')),
+                                     menuItem('Edit model(s)', tabName='editor', icon=icon('file-pen')),
+                                     menuItem('Run model(s)', tabName='run', icon=icon('person-running')),
+                                     menuItem('Parameter estimates', tabName='par', icon=icon('table-cells')),
++                                    menuItem('Model comparison', tabName='cmp', icon=icon('scale-balanced')),
+                                     menuItem('Goodness of fit', tabName='gof', icon=icon('chart-line')),
+                                     menuItem('Fit plots', tabName='fitpl', icon=icon('chart-line')),
+                                     menuItem('Data exploration', tabName='expl', icon=icon('magnifying-glass')),
+@@ -77,8 +79,10 @@ run_shinymixr <- function(wd = getwd(), ...){
+           tabItem(tabName = "editor", module_edit_ui("editor")),
+           tabItem(tabName = "run", module_run_ui("modrun", proj_obj)),
+           tabItem(tabName = "par", module_pt_ui("partable", proj_obj)),
++          tabItem(tabName = "cmp", module_compare_ui("compare")),
+           tabItem(tabName = "gof", module_gof_ui("gofplots", proj_obj)),
+           tabItem(tabName = "fitpl", module_fitplots_ui("fitplots", proj_obj)),
++          tabItem(tabName = "data", module_data_ui("datamod")),
+           tabItem(tabName = "expl", module_dataexplore_ui("explore")),
+           tabItem(tabName = "settings", module_settings_ui("settings"))
+         )  
+@@ -102,8 +106,10 @@ run_shinymixr <- function(wd = getwd(), ...){
+       module_edit_server("editor", r = r, settings=sett)
+       module_run_server("modrun", r = r)
+       module_pt_server("partable", r = r)
++      module_compare_server("compare", r = r)
+       module_gof_server("gofplots", r = r,settings=sett)
+       module_fitplots_server("fitplots", r = r,settings=sett)
++      module_data_server("datamod", r = r)
+       module_dataexplore_server("explore", r = r)
+ 
+     },
+diff --git a/tests/testthat/test-autoinit_utils.R b/tests/testthat/test-autoinit_utils.R
+new file mode 100644
+index 0000000..fd0bbb0
+--- /dev/null
++++ b/tests/testthat/test-autoinit_utils.R
+@@ -0,0 +1,9 @@
++test_that("ai_map maps the nlmixr2autoinit table to builder parameters", {
++  tab <- data.frame(Parameters = c("Ka","CL","Vd","Vc(2CMPT)","Vp(2CMPT)","Q(2CMPT)"),
++                    Values = c(NA, 0.5, 12, 8, 20, 1.5))
++  m1 <- shinyMixR:::ai_map(tab, 1)
++  expect_equal(m1, list(cl = 0.5, v = 12))
++  m2 <- shinyMixR:::ai_map(tab, 2)
++  expect_equal(names(m2), c("cl", "v", "q", "vp"))
++  expect_equal(m2$v, 8)
++})
+diff --git a/tests/testthat/test-compare_utils.R b/tests/testthat/test-compare_utils.R
+new file mode 100644
+index 0000000..bbef2d5
+--- /dev/null
++++ b/tests/testthat/test-compare_utils.R
+@@ -0,0 +1,35 @@
++mkpart <- function(est, rse, names = c("tcl", "tv")){
++  data.frame(Estimate = est, `%RSE` = rse, `BSV(CV%)` = c(30, NA)[seq_along(est)], row.names = names, check.names = FALSE)
++}
++proj <- list(
++  run1 = list(modeleval = list(meta = list(est = "saem", data = "d")),
++              results = list(OBJF = 100, CONDNR = 10, tottime = 5, partbl = mkpart(c(1, 2), c(10, 20)))),
++  run2 = list(modeleval = list(meta = list(est = "saem", data = "d")),
++              results = list(OBJF = 90, CONDNR = 20, tottime = 7, partbl = mkpart(c(1.2, 2), c(8, 25), c("lcl", "lv")))),
++  run3 = list(modeleval = list(meta = list(est = "focei", data = "d")),
++              results = list(OBJF = 95, partbl = mkpart(c(1, 2, 3), c(5, 5, 5), c("tcl", "tv", "tka")))),
++  meta = list()
++)
++
++test_that("parameter names are matched ignoring a leading t or l", {
++  expect_equal(cmp_key(c("tcl", "lcl", "tka", "add.err", "theta1")), c("cl", "cl", "ka", "add.err", "theta1"))
++})
++
++test_that("summary has deltas, LRT and comparability", {
++  s <- cmp_summary(proj, c("run1", "run2", "run3"), "run1", tempdir())
++  expect_equal(s$Model, c("run1", "run2", "run3"))
++  expect_equal(s$dOFV, c(0, -10, -5))
++  expect_true(all(is.na(s$npar)))            # no fit files, so no npar/AIC/BIC
++  expect_equal(s$Comparable, c("reference", "yes", "check method/data"))
++})
++
++test_that("parameter table puts models side by side", {
++  p <- cmp_params(proj, c("run1", "run2", "run3"), "run1")
++  expect_equal(nrow(p), 3)                   # cl, v, ka
++  expect_true(all(c("run1", "run2", "run3", "run2 diff% vs run1") %in% names(p)))
++  expect_equal(p$run2[1], 1.2)
++  expect_equal(p[["run2 diff% vs run1"]][1], 20)
++  expect_true(is.na(p$run1[3]))              # ka only in run3
++  p2 <- cmp_params(proj, c("run1", "run2"), "run1", keymatch = FALSE)
++  expect_equal(nrow(p2), 4)                  # tcl, tv, lcl, lv do not match
++})
+diff --git a/tests/testthat/test-data_utils.R b/tests/testthat/test-data_utils.R
+new file mode 100644
+index 0000000..a2ccb41
+--- /dev/null
++++ b/tests/testthat/test-data_utils.R
+@@ -0,0 +1,84 @@
++raw <- data.frame(SUBJ = c(1, 1, 1, 2, 2), HR = c("0", "1", "2", "0", "1"), CONC = c(".", "5.1", "3.2", ".", "4.0"),
++                  DOSE = c(100, 0, 0, 100, 0), stringsAsFactors = FALSE)
++
++test_that("steps are replayed in order", {
++  steps <- list(
++    list(type = "na", cols = "CONC", values = "."),
++    list(type = "numeric", cols = "HR"),
++    list(type = "derive", name = "EVID", expr = "ifelse(DOSE > 0, 1, 0)"),
++    list(type = "filter", expr = "EVID == 1 | !is.na(CONC)"),
++    list(type = "rename", from = "SUBJ", to = "ID"),
++    list(type = "sort", cols = c("ID", "HR"))
++  )
++  res <- dm_apply_steps(raw, steps)
++  expect_null(res$error)
++  expect_equal(nrow(res$data), 5)
++  expect_true(is.numeric(res$data$CONC))
++  expect_true("ID" %in% names(res$data))
++})
++
++test_that("a failing step is reported and the data before it are kept", {
++  res <- dm_apply_steps(raw, list(list(type = "drop", cols = "CONC"), list(type = "numeric", cols = "CONC")))
++  expect_equal(res$failed, 2)
++  expect_match(res$error, "Step 2")
++  expect_false("CONC" %in% names(res$data))
++})
++
++test_that("cell edits keep the column type", {
++  res <- dm_apply_steps(raw, list(list(type = "edit", row = 1, col = "DOSE", value = "50")))
++  expect_equal(res$data$DOSE[1], 50)
++  res <- dm_apply_steps(raw, list(list(type = "edit", row = 1, col = "DOSE", value = "abc")))
++  expect_false(is.null(res$error))
++})
++
++test_that("column mapping renames and protects existing standard names", {
++  df  <- data.frame(SUBJ = 1:2, ID = c("a", "b"), HR = c(0, 1))
++  out <- dm_map_columns(df, c(ID = "SUBJ", TIME = "HR", DV = ""))
++  expect_equal(names(out), c("ID", "ID_orig", "TIME"))
++  expect_equal(dm_guess_map(c("USUBJID", "Hours", "Conc"))[c("ID", "TIME", "DV")], c(ID = "USUBJID", TIME = "Hours", DV = "Conc"))
++})
++
++test_that("checks find the usual problems", {
++  ok <- data.frame(ID = c(1, 1, 2), TIME = c(0, 1, 0), DV = c(NA, 2, NA), AMT = c(100, 0, 100), EVID = c(1, 0, 1))
++  expect_false(any(dm_check(ok)$Status == "error"))
++  bad <- data.frame(ID = c(1, 1), TIME = c(1, 0), DV = c("a", "b"))
++  ck  <- dm_check(bad)
++  expect_true(any(ck$Status == "error"))
++  expect_true(any(grepl("decreases", ck$Detail)))
++  expect_true(any(dm_check(data.frame(ID = 1, TIME = 0))$Status == "error"))
++})
++
++test_that("files are read and a script is generated", {
++  f <- tempfile(fileext = ".csv")
++  writeLines(c("ID;TIME;DV", "1;0;.", "1;1;2,5"), f)
++  expect_equal(dm_guess_sep(f), ";")
++  d <- dm_read(f, na = c("", "."))
++  expect_equal(names(d), c("ID", "TIME", "DV"))
++  expect_true(is.na(d$DV[1]))
++  r <- tempfile(fileext = ".rds"); saveRDS(raw, r)
++  expect_equal(dm_read(r), raw)
++  expect_error(dm_read("x.docx"), "Unsupported")
++  sc <- dm_script(list(list(type = "numeric", cols = "HR")), list(name = "a.csv", na = c("", "."), sep = ";"), c(ID = "SUBJ", TIME = ""), "a")
++  expect_true(any(grepl("read.table", sc)))
++  expect_true(any(grepl("saveRDS", sc)))
++  # the script has to be valid R code
++  expect_silent(parse(text = sc))
++  expect_equal(dm_safe_name("1 my-file"), "d_1_my_file")
++})
++
++test_that("the generated script reproduces the transformed data", {
++  f <- tempfile(fileext = ".csv")
++  utils::write.csv(raw, f, row.names = FALSE)
++  steps <- list(list(type = "na", cols = "CONC", values = "."),
++                list(type = "filter", expr = "!is.na(CONC)"),
++                list(type = "derive", name = "ID", expr = "SUBJ"))
++  src   <- list(name = f, na = c("", "NA"), sep = ",")
++  exp   <- dm_apply_steps(dm_read(f, na = src$na, sep = ","), steps)$data
++  sc    <- dm_script(steps, src, c(ID = "", TIME = "HR"), "tmpout")
++  sc    <- sub("saveRDS\\(df.*$", "", sc)
++  env   <- new.env()
++  eval(parse(text = sc), envir = env)
++  exp   <- dm_map_columns(exp, c(TIME = "HR"))
++  expect_equal(unname(as.list(env$df)), unname(as.list(exp)))
++  expect_equal(names(env$df), names(exp))
++})
+diff --git a/tests/testthat/test-model_builder.R b/tests/testthat/test-model_builder.R
+new file mode 100644
+index 0000000..adaf267
+--- /dev/null
++++ b/tests/testthat/test-model_builder.R
+@@ -0,0 +1,30 @@
++test_that("generated model code is valid R for all structures", {
++  for(nc in 1:3) for(ab in c("fo", "iv")) for(sv in c("lin", "ode")) for(er in c("add", "prop", "comb", "lnorm")){
++    code <- mb_code(list(name = "run2", data = "theo_sd", desc = "test", ref = "run1", est = "saem", ncmt = nc, abs = ab, solver = sv, err = er))
++    expect_silent(parse(text = code))
++    expect_match(code[1], "^run2 <- function")
++    expect_true(any(grepl("ini\\(\\{", code)) && any(grepl("model\\(\\{", code)))
++  }
++})
++
++test_that("model code has the expected content", {
++  code <- mb_code(list(name = "run3", data = "d", ncmt = 2, abs = "fo", solver = "lin", err = "comb", bsv = c("cl", "v"), init = list(cl = 5)))
++  expect_true("    tcl <- log(5)" %in% code)
++  expect_true("    eta.cl ~ 0.3" %in% code)
++  expect_false(any(grepl("eta.q", code)))
++  expect_true("    linCmt() ~ add(add.err) + prop(prop.err)" %in% code)
++  ode <- mb_code(list(name = "run4", data = "d", ncmt = 3, abs = "iv", solver = "ode", err = "add"))
++  expect_true(any(grepl("d/dt\\(periph2\\)", ode)))
++  expect_false(any(grepl("depot", ode)))
++  expect_equal(mb_params(2, "iv"), c("cl", "v", "q", "vp"))
++})
++
++test_that("the generated model is read by get_meta", {
++  f <- tempfile(pattern = "run2", fileext = ".r")
++  nm <- sub("\\.r$", "", basename(f))
++  writeLines(mb_code(list(name = nm, data = "theo_sd", desc = "x", ref = "run1", est = "focei", ncmt = 1, abs = "fo", solver = "lin", err = "add")), f)
++  meta <- get_meta(f)
++  expect_equal(meta$data, "theo_sd")
++  expect_equal(meta$est, "focei")
++  expect_equal(meta$ref, "run1")
++})
