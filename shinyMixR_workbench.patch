@@ -1,4 +1,5 @@
 diff --git a/DESCRIPTION b/DESCRIPTION
+<<<<<<< HEAD
 index 7ca99ad..4105397 100644
 --- a/DESCRIPTION
 +++ b/DESCRIPTION
@@ -7,11 +8,24 @@ index 7ca99ad..4105397 100644
    cli
  Suggests:
 +    ggPMX,
+=======
+index 7ca99ad..c377cc9 100644
+--- a/DESCRIPTION
++++ b/DESCRIPTION
+@@ -34,6 +34,7 @@ Imports:
+   rxode2 (>= 5.0.0),
+   cli
+ Suggests:
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
 +    nlmixr2autoinit,
      xpose,
      nlmixr2,
      nlmixr2plot,
+<<<<<<< HEAD
 @@ -46,7 +48,9 @@ Suggests:
+=======
+@@ -46,7 +47,9 @@ Suggests:
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
      rlang,
      miniUI,
      shinyFiles,
@@ -23,7 +37,11 @@ index 7ca99ad..4105397 100644
  URL: https://github.com/RichardHooijmaijers/shinyMixR/, https://richardhooijmaijers.github.io/shinyMixR/
  BugReports: https://github.com/RichardHooijmaijers/shinyMixR/issues
 diff --git a/NAMESPACE b/NAMESPACE
+<<<<<<< HEAD
 index 2235e7a..e9943c4 100644
+=======
+index 2235e7a..55951f8 100644
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
 --- a/NAMESPACE
 +++ b/NAMESPACE
 @@ -8,6 +8,10 @@ export(get_meta)
@@ -37,6 +55,7 @@ index 2235e7a..e9943c4 100644
  export(module_dataexplore_server)
  export(module_dataexplore_ui)
  export(module_edit_server)
+<<<<<<< HEAD
 @@ -21,6 +25,8 @@ export(module_metadata_ui)
  export(module_overview_server)
  export(module_overview_ui)
@@ -57,6 +76,10 @@ index 2235e7a..e9943c4 100644
  export(overview)
 diff --git a/NEWS.md b/NEWS.md
 index 85d3ff0..a3b3ebf 100644
+=======
+diff --git a/NEWS.md b/NEWS.md
+index 85d3ff0..5eb7400 100644
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
 --- a/NEWS.md
 +++ b/NEWS.md
 @@ -1,3 +1,15 @@
@@ -75,6 +98,7 @@ index 85d3ff0..a3b3ebf 100644
  # shinyMixR 0.5.3
  
  - This version implements fixes for the new `ggplot2` 5.0 package
+<<<<<<< HEAD
 @@ -71,3 +83,10 @@ First github release
  # shinyMixR 0.1.1 - 0.1.2
  
@@ -86,6 +110,8 @@ index 85d3ff0..a3b3ebf 100644
 +
 +* New tab "ggPMX report": creates a diagnostic report (Word, HTML or PDF) of a fitted model with ggPMX (`pmx_nlmixr` + `pmx_report`), saved in `reports/<model>/`.
 +
+=======
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
 diff --git a/R/autoinit_utils.r b/R/autoinit_utils.r
 new file mode 100644
 index 0000000..b07644e
@@ -607,6 +633,7 @@ index 0000000..82f6762
 +  if(!grepl("^[A-Za-z]", x)) x <- paste0("d_", x)
 +  x
 +}
+<<<<<<< HEAD
 diff --git a/R/fit_plot.r b/R/fit_plot.r
 index b9b21fc..2c26af0 100644
 --- a/R/fit_plot.r
@@ -653,6 +680,8 @@ index b9b21fc..2c26af0 100644
      if(logy)               pl <- pl + scale_y_log10()
      pl <- pl + labs(caption="symbols: observations, solid line: population predictions, dashed line: individual predictions") + theme_shinyMixR()
    }
+=======
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
 diff --git a/R/model_builder.r b/R/model_builder.r
 new file mode 100644
 index 0000000..16e5810
@@ -1283,6 +1312,7 @@ index 7567d7d..8c47053 100644
            myalert("Initials updated",type = "success")
          }
        }else{
+<<<<<<< HEAD
 diff --git a/R/module_fitplots.R b/R/module_fitplots.R
 index 5135eb4..22af14b 100644
 --- a/R/module_fitplots.R
@@ -1692,28 +1722,44 @@ index c91ac0f..e54df49 100644
 --- a/R/run_shinymixr.r
 +++ b/R/run_shinymixr.r
 @@ -49,11 +49,15 @@ run_shinymixr <- function(wd = getwd(), ...){
+=======
+diff --git a/R/run_shinymixr.r b/R/run_shinymixr.r
+index c91ac0f..64555eb 100644
+--- a/R/run_shinymixr.r
++++ b/R/run_shinymixr.r
+@@ -49,9 +49,11 @@ run_shinymixr <- function(wd = getwd(), ...){
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
        sidebar = dashboardSidebar(status="lightblue", elevation = 1,
                                    sidebarMenu(id="tabs", 
                                      menuItem('Model overview', tabName='overview', icon=icon('table')),
 +                                    menuItem('Data import', tabName='data', icon=icon('file-import')),
+<<<<<<< HEAD
 +                                    menuItem('Spaghetti plot', tabName='spag', icon=icon('chart-line')),
+=======
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
                                      menuItem('Edit model(s)', tabName='editor', icon=icon('file-pen')),
                                      menuItem('Run model(s)', tabName='run', icon=icon('person-running')),
                                      menuItem('Parameter estimates', tabName='par', icon=icon('table-cells')),
 +                                    menuItem('Model comparison', tabName='cmp', icon=icon('scale-balanced')),
                                      menuItem('Goodness of fit', tabName='gof', icon=icon('chart-line')),
                                      menuItem('Fit plots', tabName='fitpl', icon=icon('chart-line')),
+<<<<<<< HEAD
 +                                    menuItem('ggPMX report', tabName='ggpmx', icon=icon('file-lines')),
                                      menuItem('Data exploration', tabName='expl', icon=icon('magnifying-glass')),
                                      menuItem('Settings', tabName='settings', icon=icon('gear'))
                                    )
 @@ -77,9 +81,13 @@ run_shinymixr <- function(wd = getwd(), ...){
+=======
+                                     menuItem('Data exploration', tabName='expl', icon=icon('magnifying-glass')),
+@@ -77,8 +79,10 @@ run_shinymixr <- function(wd = getwd(), ...){
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
            tabItem(tabName = "editor", module_edit_ui("editor")),
            tabItem(tabName = "run", module_run_ui("modrun", proj_obj)),
            tabItem(tabName = "par", module_pt_ui("partable", proj_obj)),
 +          tabItem(tabName = "cmp", module_compare_ui("compare")),
            tabItem(tabName = "gof", module_gof_ui("gofplots", proj_obj)),
            tabItem(tabName = "fitpl", module_fitplots_ui("fitplots", proj_obj)),
+<<<<<<< HEAD
 +          tabItem(tabName = "ggpmx", module_ggpmx_ui("ggpmx")),
 +          tabItem(tabName = "data", module_data_ui("datamod")),
            tabItem(tabName = "expl", module_dataexplore_ui("explore")),
@@ -1722,6 +1768,13 @@ index c91ac0f..e54df49 100644
          )  
        )
 @@ -102,9 +110,13 @@ run_shinymixr <- function(wd = getwd(), ...){
+=======
++          tabItem(tabName = "data", module_data_ui("datamod")),
+           tabItem(tabName = "expl", module_dataexplore_ui("explore")),
+           tabItem(tabName = "settings", module_settings_ui("settings"))
+         )  
+@@ -102,8 +106,10 @@ run_shinymixr <- function(wd = getwd(), ...){
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
        module_edit_server("editor", r = r, settings=sett)
        module_run_server("modrun", r = r)
        module_pt_server("partable", r = r)
@@ -1729,6 +1782,7 @@ index c91ac0f..e54df49 100644
        module_gof_server("gofplots", r = r,settings=sett)
        module_fitplots_server("fitplots", r = r,settings=sett)
 +      module_data_server("datamod", r = r)
+<<<<<<< HEAD
 +      module_ggpmx_server("ggpmx", r = r)
        module_dataexplore_server("explore", r = r)
 +      module_spaghetti_server("spaghetti", r = r)
@@ -1868,6 +1922,11 @@ index 0000000..80ad282
 +  if(is.null(ncol) || is.na(ncol)) ncol <- min(4, max(npanel, 1))
 +  max(height, ceiling(max(npanel, 1) / ncol) * panel_height + 60)
 +}
+=======
+       module_dataexplore_server("explore", r = r)
+ 
+     },
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
 diff --git a/tests/testthat/test-autoinit_utils.R b/tests/testthat/test-autoinit_utils.R
 new file mode 100644
 index 0000000..fd0bbb0
@@ -2050,6 +2109,7 @@ index 0000000..adaf267
 +  expect_equal(meta$est, "focei")
 +  expect_equal(meta$ref, "run1")
 +})
+<<<<<<< HEAD
 diff --git a/tests/testthat/test-report_utils.R b/tests/testthat/test-report_utils.R
 new file mode 100644
 index 0000000..d1694ac
@@ -2140,3 +2200,5 @@ index 0000000..eae92db
 +  expect_equal(shinyMixR:::spag_height("each", 3, NA, 500, 220), 500)
 +  expect_equal(shinyMixR:::spag_height("group", 8, ncol = 2, height = 500, panel_height = 300), 4 * 300 + 60)
 +})
+=======
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09

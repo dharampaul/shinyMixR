@@ -34,7 +34,10 @@ Imports:
   rxode2 (>= 5.0.0),
   cli
 Suggests:
+<<<<<<< HEAD
     ggPMX,
+=======
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
     nlmixr2autoinit,
     xpose,
     nlmixr2,

@@ -50,7 +50,10 @@ run_shinymixr <- function(wd = getwd(), ...){
                                   sidebarMenu(id="tabs", 
                                     menuItem('Model overview', tabName='overview', icon=icon('table')),
                                     menuItem('Data import', tabName='data', icon=icon('file-import')),
+<<<<<<< HEAD
                                     menuItem('Spaghetti plot', tabName='spag', icon=icon('chart-line')),
+=======
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
                                     menuItem('Edit model(s)', tabName='editor', icon=icon('file-pen')),
                                     menuItem('Run model(s)', tabName='run', icon=icon('person-running')),
                                     menuItem('Parameter estimates', tabName='par', icon=icon('table-cells')),
@@ -84,7 +87,10 @@ run_shinymixr <- function(wd = getwd(), ...){
           tabItem(tabName = "cmp", module_compare_ui("compare")),
           tabItem(tabName = "gof", module_gof_ui("gofplots", proj_obj)),
           tabItem(tabName = "fitpl", module_fitplots_ui("fitplots", proj_obj)),
+<<<<<<< HEAD
           tabItem(tabName = "ggpmx", module_ggpmx_ui("ggpmx")),
+=======
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
           tabItem(tabName = "data", module_data_ui("datamod")),
           tabItem(tabName = "expl", module_dataexplore_ui("explore")),
           tabItem(tabName = "spag", module_spaghetti_ui("spaghetti")),
@@ -114,7 +120,10 @@ run_shinymixr <- function(wd = getwd(), ...){
       module_gof_server("gofplots", r = r,settings=sett)
       module_fitplots_server("fitplots", r = r,settings=sett)
       module_data_server("datamod", r = r)
+<<<<<<< HEAD
       module_ggpmx_server("ggpmx", r = r)
+=======
+>>>>>>> 6597ce8cff2bc113560767b273d697b622036b09
       module_dataexplore_server("explore", r = r)
       module_spaghetti_server("spaghetti", r = r)
 
