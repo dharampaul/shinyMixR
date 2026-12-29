@@ -20,6 +20,12 @@ module_ggpmx_ui <- function(id) {
         conditionalPanel("input.rpTempl == 'individual'", ns = ns,
           textInput(ns("rpPages"), "Pages of the individual plots", "all"),
           helpText("'all', a range such as 1:3 or a list such as 1,2,5. Each page holds a group of subjects.")),
+        tags$details(tags$summary("Extra columns for the ggPMX controller (optional)"),
+          textInput(ns("rpDvid"), "Endpoint column (dvid)", ""),
+          textInput(ns("rpCats"), "Categorical covariates (cats), comma separated", ""),
+          textInput(ns("rpStrats"), "Stratification columns (strats)", ""),
+          textInput(ns("rpConts"), "Continuous covariates (conts)", ""),
+          helpText("Column names of the dataset used in the fit. Only these arguments exist in pmx_nlmixr; there is no occasion argument.")),
         checkboxInput(ns("rpVpc"), "Include VPC (simulation, can take long)", FALSE),
         actionButton(ns("rpGo"), "Create report", icon = icon("file-lines")),
         helpText("The model needs a saved fit (run it with saving results on). CWRES/NPDE are only in the report when they were calculated in the run. Reports are saved in the 'reports' folder of the project.")
@@ -72,15 +78,18 @@ module_ggpmx_server <- function(id, r) {
       pg <- try(rp_pages(input$rpPages %||% "all"), silent = TRUE)
       if(inherits(pg, "try-error")){ myalert(conditionMessage(attr(pg, "condition")), type = "error"); return() }
       out <- try(rp_report(r$this_wd, input$rpMod, name = input$rpName, format = input$rpFormat, template = input$rpTempl,
-                           title = input$rpTitle, vpc = isTRUE(input$rpVpc), which_pages = pg), silent = TRUE)
+                           title = input$rpTitle, vpc = isTRUE(input$rpVpc), which_pages = pg,
+                           ctr_args = list(dvid = rp_split(input$rpDvid), cats = rp_split(input$rpCats), strats = rp_split(input$rpStrats), conts = rp_split(input$rpConts))), silent = TRUE)
       shinyWidgets::closeSweetAlert(session = session)
       if(inherits(out, "try-error")){
         msg(paste("Report failed:", conditionMessage(attr(out, "condition"))))
         myalert("The report could not be created, see the message on the right", type = "error")
       }else{
-        msg(paste("Created:", paste(basename(out), collapse = ", ")))
+        wrn <- attr(out, "warning")
+        msg(paste0("Created: ", paste(basename(out), collapse = ", "),
+                   if(!is.null(wrn)) paste0("\n\nThe report was written, but ggPMX/LaTeX reported:\n", wrn, "\nCheck the report before using it.") else ""))
         show_files(input$rpMod, selected = out[1])
-        myalert("Report created", type = "success")
+        myalert(if(is.null(wrn)) "Report created" else "Report created, with a warning (see the message on the right)", type = if(is.null(wrn)) "success" else "warning")
       }
     }, ignoreInit = TRUE)
 

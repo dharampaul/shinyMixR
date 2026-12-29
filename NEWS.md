@@ -84,4 +84,9 @@ First github release
 
 Development versions of the package (not released on github)
 
+* New tab "Spaghetti plot" (after "Data import"): concentration-time profiles of a project dataset, as one graph for all subjects, a separate graph for each subject, or panels per group (e.g. arm) with several subjects each; optional colouring, number of panel columns, log scale, subset and PNG download (`R/spaghetti_utils.r`, `R/module_spaghetti.R`).
+
+* Fit plots: the number of panel columns (and, for xpose plots, rows per page) can be set.
+
 * New tab "ggPMX report": creates a diagnostic report (Word, HTML or PDF) of a fitted model with ggPMX (`pmx_nlmixr` + `pmx_report`), saved in `reports/<model>/`.
+

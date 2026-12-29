@@ -50,6 +50,7 @@ run_shinymixr <- function(wd = getwd(), ...){
                                   sidebarMenu(id="tabs", 
                                     menuItem('Model overview', tabName='overview', icon=icon('table')),
                                     menuItem('Data import', tabName='data', icon=icon('file-import')),
+                                    menuItem('Spaghetti plot', tabName='spag', icon=icon('chart-line')),
                                     menuItem('Edit model(s)', tabName='editor', icon=icon('file-pen')),
                                     menuItem('Run model(s)', tabName='run', icon=icon('person-running')),
                                     menuItem('Parameter estimates', tabName='par', icon=icon('table-cells')),
@@ -86,6 +87,7 @@ run_shinymixr <- function(wd = getwd(), ...){
           tabItem(tabName = "ggpmx", module_ggpmx_ui("ggpmx")),
           tabItem(tabName = "data", module_data_ui("datamod")),
           tabItem(tabName = "expl", module_dataexplore_ui("explore")),
+          tabItem(tabName = "spag", module_spaghetti_ui("spaghetti")),
           tabItem(tabName = "settings", module_settings_ui("settings"))
         )  
       )
@@ -114,6 +116,7 @@ run_shinymixr <- function(wd = getwd(), ...){
       module_data_server("datamod", r = r)
       module_ggpmx_server("ggpmx", r = r)
       module_dataexplore_server("explore", r = r)
+      module_spaghetti_server("spaghetti", r = r)
 
     },
     options = list(launch.browser=TRUE,...) # set general options here for running the app

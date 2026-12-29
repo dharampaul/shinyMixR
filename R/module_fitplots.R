@@ -25,6 +25,11 @@ module_fitplots_ui <- function(id, proj_obj) {
         selectInput(ns("ipred"),"Individual predicted:","",multiple=FALSE),
         selectInput(ns("grp"),"Grouping:","",multiple=FALSE),
         selectInput(ns("scales"),"Scales:",c("fixed", "free", "free_x", "free_y"),multiple=FALSE),
+        fluidRow(
+          column(6,numericInput(ns("ncol"), "Panel columns:", NA, min=1, step=1)),
+          column(6,numericInput(ns("nrow"), "Rows per page (xpose):", NA, min=1, step=1))
+        ),
+        helpText("Leave empty for the default number of panels per row/page"),
         checkboxInput(ns("logy"), "Logarithmic y scale", value = TRUE),
         numericInput(ns("plheight"), "plot height:", 800)        
       ),
@@ -88,11 +93,11 @@ module_fitplots_server <- function(id, r, settings) {
       if(!isTruthy(inp$by))  byr <- NULL else byr <- inp$by
       if(inp$ipred=="")      iprr <- NULL else iprr <- inp$ipred
       if(!saveit){
-        fit_plot(dataIn,type=settings()$plott,by=byr,idv=inp$idv,obs=inp$obs,pred=inp$pred,ipred=iprr,grp=inp$grp,logy=inp$logy,scales=inp$scales) 
+        fit_plot(dataIn,type=settings()$plott,by=byr,idv=inp$idv,obs=inp$obs,pred=inp$pred,ipred=iprr,grp=inp$grp,logy=inp$logy,scales=inp$scales,ncol=inp$ncol,nrow=inp$nrow) 
       }else{
         savnm  <- ifelse(inp$typeout=="PDF",paste0(inp$savename,".tex"),paste0(inp$savename,".html"))
         fit_plot(dataIn,mdlnm=inp$fitLst,outnm=savnm,show=inp$showres, type=settings()$plott,by=byr,idv=inp$idv,obs=inp$obs,pred=inp$pred,
-                 ipred=iprr,grp=inp$grp,logy=inp$logy,scales=inp$scales,projloc = r$this_wd) 
+                 ipred=iprr,grp=inp$grp,logy=inp$logy,scales=inp$scales,projloc = r$this_wd,ncol=inp$ncol,nrow=inp$nrow) 
         removeModal()
       }
     }

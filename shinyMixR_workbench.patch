@@ -23,7 +23,7 @@ index 7ca99ad..4105397 100644
  URL: https://github.com/RichardHooijmaijers/shinyMixR/, https://richardhooijmaijers.github.io/shinyMixR/
  BugReports: https://github.com/RichardHooijmaijers/shinyMixR/issues
 diff --git a/NAMESPACE b/NAMESPACE
-index 2235e7a..38630f5 100644
+index 2235e7a..e9943c4 100644
 --- a/NAMESPACE
 +++ b/NAMESPACE
 @@ -8,6 +8,10 @@ export(get_meta)
@@ -46,8 +46,17 @@ index 2235e7a..38630f5 100644
  export(module_pt_ui)
  export(module_reports_server)
  export(module_reports_ui)
+@@ -30,6 +36,8 @@ export(module_scripts_server)
+ export(module_scripts_ui)
+ export(module_settings_server)
+ export(module_settings_ui)
++export(module_spaghetti_server)
++export(module_spaghetti_ui)
+ export(myalert)
+ export(numfmt)
+ export(overview)
 diff --git a/NEWS.md b/NEWS.md
-index 85d3ff0..a2ab439 100644
+index 85d3ff0..a3b3ebf 100644
 --- a/NEWS.md
 +++ b/NEWS.md
 @@ -1,3 +1,15 @@
@@ -66,12 +75,17 @@ index 85d3ff0..a2ab439 100644
  # shinyMixR 0.5.3
  
  - This version implements fixes for the new `ggplot2` 5.0 package
-@@ -71,3 +83,5 @@ First github release
+@@ -71,3 +83,10 @@ First github release
  # shinyMixR 0.1.1 - 0.1.2
  
  Development versions of the package (not released on github)
 +
++* New tab "Spaghetti plot" (after "Data import"): concentration-time profiles of a project dataset, as one graph for all subjects, a separate graph for each subject, or panels per group (e.g. arm) with several subjects each; optional colouring, number of panel columns, log scale, subset and PNG download (`R/spaghetti_utils.r`, `R/module_spaghetti.R`).
++
++* Fit plots: the number of panel columns (and, for xpose plots, rows per page) can be set.
++
 +* New tab "ggPMX report": creates a diagnostic report (Word, HTML or PDF) of a fitted model with ggPMX (`pmx_nlmixr` + `pmx_report`), saved in `reports/<model>/`.
++
 diff --git a/R/autoinit_utils.r b/R/autoinit_utils.r
 new file mode 100644
 index 0000000..b07644e
@@ -593,6 +607,52 @@ index 0000000..82f6762
 +  if(!grepl("^[A-Za-z]", x)) x <- paste0("d_", x)
 +  x
 +}
+diff --git a/R/fit_plot.r b/R/fit_plot.r
+index b9b21fc..2c26af0 100644
+--- a/R/fit_plot.r
++++ b/R/fit_plot.r
+@@ -18,6 +18,8 @@
+ #' @param mdlnm character with name of the model
+ #' @param outnm character with name of the output file (see details)
+ #' @param projloc character with the base location of the shinyMixR project
++#' @param ncol number of panel columns (NA for automatic: ggplot decides for type "user", 4 for type "xpose")
++#' @param nrow number of panel rows per page, only used for type "xpose" (NA for 3)
+ #' @param ... additional arguments passed to \code{\link[R3port]{ltx_plot}} or \code{\link[R3port]{html_plot}}
+ #'
+ #' @details In case a model is saved, a directory with the name of the model is created within the
+@@ -35,11 +37,13 @@
+ #' \dontrun{
+ #'  fit_plot(res)
+ #' }
+-fit_plot <- function(dfrm,type="xpose",by="ID",idv="TIME",obs="DV",pred="PRED",ipred="IPRED",grp="ID",logy=TRUE,scales="fixed",mdlnm=NULL,outnm=NULL,projloc=".",...){
++fit_plot <- function(dfrm,type="xpose",by="ID",idv="TIME",obs="DV",pred="PRED",ipred="IPRED",grp="ID",logy=TRUE,scales="fixed",mdlnm=NULL,outnm=NULL,projloc=".",ncol=NA,nrow=NA,...){
+   if(!all(c(idv,obs,pred)%in%names(dfrm)))     stop("Please provide correct 'idv', 'obs', 'pred'")
+   if(!is.null(by) && !all(by%in%names(dfrm)))  stop("Please provide correct 'by'")
+   if(!is.null(ipred) && !ipred%in%names(dfrm)) stop("Please provide correct 'ipred'")
+ 
++  if(is.null(ncol) || length(ncol)==0) ncol <- NA
++  if(is.null(nrow) || length(nrow)==0) nrow <- NA
+   if(type=="xpose"){
+     if((length(by)==1 && by!="ID") || length(by)>1 || idv!="TIME" || obs!="DV" || pred!="PRED" || ipred!="IPRED" || grp!="ID") stop("Changing variables does not work with xpose type of plots")
+     if(length(find.package("nlmixr2est", quiet = TRUE))>0){
+@@ -48,7 +52,7 @@ fit_plot <- function(dfrm,type="xpose",by="ID",idv="TIME",obs="DV",pred="PRED",i
+       stop("nlmixr2 package is not installed")
+     }
+     if(logy) tolog <- "y" else tolog <- NULL
+-    pl   <- xpose::ind_plots(xpdb, nrow=3, ncol=4,log=tolog)
++    pl   <- xpose::ind_plots(xpdb, nrow=ifelse(is.na(nrow),3,nrow), ncol=ifelse(is.na(ncol),4,ncol),log=tolog)
+   }else if(type=="user"){
+     dfrm <- as.data.frame(dfrm)
+     if(!is.null(by)){
+@@ -60,7 +64,7 @@ fit_plot <- function(dfrm,type="xpose",by="ID",idv="TIME",obs="DV",pred="PRED",i
+     pl   <- ggplot(dfrm,aes_string(x=idv,group=grp)) + geom_point(aes_string(y=obs)) +
+       geom_line(aes_string(y=pred))
+     if(!is.null(ipred))    pl <- pl + geom_line(aes_string(y=ipred),linetype=2)
+-    if(!is.null(by))       pl <- pl + facet_wrap("byvar",scales=scales)
++    if(!is.null(by))       pl <- pl + facet_wrap("byvar",scales=scales,ncol=if(is.na(ncol)) NULL else ncol)
+     if(logy)               pl <- pl + scale_y_log10()
+     pl <- pl + labs(caption="symbols: observations, solid line: population predictions, dashed line: individual predictions") + theme_shinyMixR()
+   }
 diff --git a/R/model_builder.r b/R/model_builder.r
 new file mode 100644
 index 0000000..16e5810
@@ -1223,12 +1283,42 @@ index 7567d7d..8c47053 100644
            myalert("Initials updated",type = "success")
          }
        }else{
+diff --git a/R/module_fitplots.R b/R/module_fitplots.R
+index 5135eb4..22af14b 100644
+--- a/R/module_fitplots.R
++++ b/R/module_fitplots.R
+@@ -25,6 +25,11 @@ module_fitplots_ui <- function(id, proj_obj) {
+         selectInput(ns("ipred"),"Individual predicted:","",multiple=FALSE),
+         selectInput(ns("grp"),"Grouping:","",multiple=FALSE),
+         selectInput(ns("scales"),"Scales:",c("fixed", "free", "free_x", "free_y"),multiple=FALSE),
++        fluidRow(
++          column(6,numericInput(ns("ncol"), "Panel columns:", NA, min=1, step=1)),
++          column(6,numericInput(ns("nrow"), "Rows per page (xpose):", NA, min=1, step=1))
++        ),
++        helpText("Leave empty for the default number of panels per row/page"),
+         checkboxInput(ns("logy"), "Logarithmic y scale", value = TRUE),
+         numericInput(ns("plheight"), "plot height:", 800)        
+       ),
+@@ -88,11 +93,11 @@ module_fitplots_server <- function(id, r, settings) {
+       if(!isTruthy(inp$by))  byr <- NULL else byr <- inp$by
+       if(inp$ipred=="")      iprr <- NULL else iprr <- inp$ipred
+       if(!saveit){
+-        fit_plot(dataIn,type=settings()$plott,by=byr,idv=inp$idv,obs=inp$obs,pred=inp$pred,ipred=iprr,grp=inp$grp,logy=inp$logy,scales=inp$scales) 
++        fit_plot(dataIn,type=settings()$plott,by=byr,idv=inp$idv,obs=inp$obs,pred=inp$pred,ipred=iprr,grp=inp$grp,logy=inp$logy,scales=inp$scales,ncol=inp$ncol,nrow=inp$nrow) 
+       }else{
+         savnm  <- ifelse(inp$typeout=="PDF",paste0(inp$savename,".tex"),paste0(inp$savename,".html"))
+         fit_plot(dataIn,mdlnm=inp$fitLst,outnm=savnm,show=inp$showres, type=settings()$plott,by=byr,idv=inp$idv,obs=inp$obs,pred=inp$pred,
+-                 ipred=iprr,grp=inp$grp,logy=inp$logy,scales=inp$scales,projloc = r$this_wd) 
++                 ipred=iprr,grp=inp$grp,logy=inp$logy,scales=inp$scales,projloc = r$this_wd,ncol=inp$ncol,nrow=inp$nrow) 
+         removeModal()
+       }
+     }
 diff --git a/R/module_ggpmx.R b/R/module_ggpmx.R
 new file mode 100644
-index 0000000..143d09a
+index 0000000..3b7ebaa
 --- /dev/null
 +++ b/R/module_ggpmx.R
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,101 @@
 +#------------------------------------------ module_ggpmx_ui ------------------------------------------
 +#' ggPMX report module for UI
 +#'
@@ -1251,6 +1341,12 @@ index 0000000..143d09a
 +        conditionalPanel("input.rpTempl == 'individual'", ns = ns,
 +          textInput(ns("rpPages"), "Pages of the individual plots", "all"),
 +          helpText("'all', a range such as 1:3 or a list such as 1,2,5. Each page holds a group of subjects.")),
++        tags$details(tags$summary("Extra columns for the ggPMX controller (optional)"),
++          textInput(ns("rpDvid"), "Endpoint column (dvid)", ""),
++          textInput(ns("rpCats"), "Categorical covariates (cats), comma separated", ""),
++          textInput(ns("rpStrats"), "Stratification columns (strats)", ""),
++          textInput(ns("rpConts"), "Continuous covariates (conts)", ""),
++          helpText("Column names of the dataset used in the fit. Only these arguments exist in pmx_nlmixr; there is no occasion argument.")),
 +        checkboxInput(ns("rpVpc"), "Include VPC (simulation, can take long)", FALSE),
 +        actionButton(ns("rpGo"), "Create report", icon = icon("file-lines")),
 +        helpText("The model needs a saved fit (run it with saving results on). CWRES/NPDE are only in the report when they were calculated in the run. Reports are saved in the 'reports' folder of the project.")
@@ -1303,15 +1399,18 @@ index 0000000..143d09a
 +      pg <- try(rp_pages(input$rpPages %||% "all"), silent = TRUE)
 +      if(inherits(pg, "try-error")){ myalert(conditionMessage(attr(pg, "condition")), type = "error"); return() }
 +      out <- try(rp_report(r$this_wd, input$rpMod, name = input$rpName, format = input$rpFormat, template = input$rpTempl,
-+                           title = input$rpTitle, vpc = isTRUE(input$rpVpc), which_pages = pg), silent = TRUE)
++                           title = input$rpTitle, vpc = isTRUE(input$rpVpc), which_pages = pg,
++                           ctr_args = list(dvid = rp_split(input$rpDvid), cats = rp_split(input$rpCats), strats = rp_split(input$rpStrats), conts = rp_split(input$rpConts))), silent = TRUE)
 +      shinyWidgets::closeSweetAlert(session = session)
 +      if(inherits(out, "try-error")){
 +        msg(paste("Report failed:", conditionMessage(attr(out, "condition"))))
 +        myalert("The report could not be created, see the message on the right", type = "error")
 +      }else{
-+        msg(paste("Created:", paste(basename(out), collapse = ", ")))
++        wrn <- attr(out, "warning")
++        msg(paste0("Created: ", paste(basename(out), collapse = ", "),
++                   if(!is.null(wrn)) paste0("\n\nThe report was written, but ggPMX/LaTeX reported:\n", wrn, "\nCheck the report before using it.") else ""))
 +        show_files(input$rpMod, selected = out[1])
-+        myalert("Report created", type = "success")
++        myalert(if(is.null(wrn)) "Report created" else "Report created, with a warning (see the message on the right)", type = if(is.null(wrn)) "success" else "warning")
 +      }
 +    }, ignoreInit = TRUE)
 +
@@ -1321,12 +1420,194 @@ index 0000000..143d09a
 +    )
 +  })
 +}
+diff --git a/R/module_spaghetti.R b/R/module_spaghetti.R
+new file mode 100644
+index 0000000..f92ee9f
+--- /dev/null
++++ b/R/module_spaghetti.R
+@@ -0,0 +1,176 @@
++#------------------------------------------ module_spaghetti_ui ------------------------------------------
++#' Spaghetti plot module for UI
++#'
++#' @description Shiny module that shows the concentration-time profiles of a project dataset,
++#' either as one graph with all subjects or as a separate graph for each subject.
++#'
++#' @param id Module id
++#'
++#' @export
++#' @return A list of html tags used for th UI of the app
++module_spaghetti_ui <- function(id) {
++  ns <- NS(id)
++  tagList(
++    fluidRow(
++      tabBox(width = 4, title = "", id = ns("spagtabs"),
++        tabPanel("Data",
++          selectInput(ns("ds"), "Dataset in the data folder of the project", choices = ""),
++          actionButton(ns("refresh"), "Refresh list", icon = icon("rotate")),
++          br(), br(),
++          fluidRow(
++            column(4, selectInput(ns("idcol"),   "Subject (ID):", choices = "")),
++            column(4, selectInput(ns("timecol"), "Time:",         choices = "")),
++            column(4, selectInput(ns("dvcol"),   "Concentration:", choices = ""))
++          ),
++          selectInput(ns("colour"), "Colour by (optional):", choices = "[none]"),
++          checkboxInput(ns("obsonly"), "Observation records only (EVID = 0 / MDV = 0, when available)", value = TRUE),
++          textInput(ns("subset"), "Subset (R expression, optional)", value = "", placeholder = "e.g. ARM == 'TA-2' & TIME <= 4")
++        ),
++        tabPanel("Plot",
++          radioButtons(ns("layout"), "Layout",
++                       c("One graph for all subjects" = "all",
++                         "Separate graph for each subject" = "each",
++                         "Several subjects per graph (panel by a column, e.g. ARM)" = "group")),
++          conditionalPanel(sprintf("input['%s'] == 'group'", ns("layout")),
++            selectInput(ns("panelcol"), "Panel by (one panel per value; subjects of that value are drawn together):", choices = ""),
++            helpText("Without 'Colour by' the subjects in a panel get their own colour.")
++          ),
++          conditionalPanel(sprintf("['each','group'].indexOf(input['%s']) > -1", ns("layout")),
++            fluidRow(
++              column(6, numericInput(ns("ncol"), "Number of panel columns (empty = automatic):", NA, min = 1, step = 1)),
++              column(6, selectInput(ns("scales"), "Scales of the panels:", c("fixed", "free", "free_x", "free_y")))
++            ),
++            numericInput(ns("panelh"), "Height of one row of panels (px):", 220, min = 100, step = 20)
++          ),
++          fluidRow(
++            column(6, checkboxInput(ns("lines"),  "Lines",  value = TRUE)),
++            column(6, checkboxInput(ns("points"), "Points", value = TRUE))
++          ),
++          fluidRow(
++            column(6, sliderInput(ns("alpha"), "Transparency (alpha):", min = 0.1, max = 1, value = 0.7, step = 0.1)),
++            column(6, sliderInput(ns("size"),  "Line size:", min = 0.2, max = 2, value = 0.7, step = 0.1))
++          ),
++          checkboxInput(ns("logy"), "Log scale for the y-axis (values <= 0 are left out)", value = FALSE),
++          checkboxInput(ns("legend"), "Show legend (when colouring)", value = TRUE),
++          textInput(ns("ptitle"), "Title", value = ""),
++          textInput(ns("xlab"), "X label", value = ""),
++          textInput(ns("ylab"), "Y label", value = ""),
++          numericInput(ns("plheight"), "Height of a single graph (px):", 500, min = 200, step = 50)
++        )
++      ),
++      box(width = 8, title = "Concentration-time profiles", status = "primary", solidHeader = FALSE,
++        actionButton(ns("make"), "Create plot", icon = icon("play")),
++        downloadButton(ns("dlpng"), "Download PNG"),
++        br(), br(),
++        textOutput(ns("info")),
++        plotOutput(ns("plotout"), height = "auto")
++      )
++    )
++  )
++}
++
++#------------------------------------------ module_spaghetti_server ------------------------------------------
++#' Spaghetti plot module for server
++#'
++#' @param id Module id
++#' @param r reactive values object that is defined top-level
++#'
++#' @export
++#' @return No return value, called for side effects
++module_spaghetti_server <- function(id, r) {
++  moduleServer(id, function(input, output, session) {
++    datadir <- function() file.path(r$this_wd, "data")
++
++    # List of datasets in the project (refresh when the tab is opened)
++    refresh_ds <- function(){
++      f <- list.files(datadir(), pattern = "\\.(rds|csv)$", ignore.case = TRUE)
++      updateSelectInput(session, "ds", choices = f, selected = if(!is.null(input$ds) && input$ds %in% f) input$ds else NULL)
++    }
++    observeEvent(r$active_tab, {if(identical(r$active_tab, "spag")) refresh_ds()}, ignoreInit = TRUE)
++    observeEvent(input$refresh, refresh_ds())
++
++    # Read the selected dataset
++    dat <- reactive({
++      req(input$ds, nzchar(input$ds))
++      path <- file.path(datadir(), input$ds)
++      req(file.exists(path))
++      res <- tryCatch(dm_read(path), error = function(e) e)
++      if(inherits(res, "error")){
++        myalert(paste("Could not read the data:", conditionMessage(res)), type = "error")
++        return(NULL)
++      }
++      res
++    })
++
++    # Fill the column selections (guess standard names, keep earlier choices when possible)
++    observeEvent(dat(), {
++      d <- dat(); req(d)
++      cols <- names(d)
++      g <- dm_guess_map(cols)
++      updateSelectInput(session, "idcol",   choices = cols, selected = if(nzchar(g["ID"]))   g["ID"]   else cols[1])
++      updateSelectInput(session, "timecol", choices = cols, selected = if(nzchar(g["TIME"])) g["TIME"] else cols[min(2, length(cols))])
++      updateSelectInput(session, "dvcol",   choices = cols, selected = if(nzchar(g["DV"]))   g["DV"]   else cols[min(3, length(cols))])
++      updateSelectInput(session, "colour",  choices = c("[none]", cols), selected = "[none]")
++      pc <- grep("^(arm|trt|treat|group|cohort|dose)", cols, ignore.case = TRUE, value = TRUE)
++      updateSelectInput(session, "panelcol", choices = cols, selected = if(length(pc) > 0) pc[1] else cols[1])
++    })
++
++    # Prepared data and plot (only updated when the button is pressed)
++    prepped <- eventReactive(input$make, {
++      d <- dat()
++      if(is.null(d)){
++        myalert("Select a dataset first (the data folder of the project is empty?)", type = "error")
++        return(NULL)
++      }
++      res <- tryCatch(spag_prep(d, input$idcol, input$timecol, input$dvcol, obs_only = input$obsonly,
++                                subset = input$subset, log_y = input$logy), error = function(e) e)
++      if(inherits(res, "error")){
++        myalert(conditionMessage(res), type = "error")
++        return(NULL)
++      }
++      npanel <- switch(input$layout,
++                       each  = nlevels(res[[input$idcol]]),
++                       group = if(nzchar(input$panelcol) && input$panelcol %in% names(res)) length(unique(res[[input$panelcol]])) else 1,
++                       1)
++      list(data = res, layout = input$layout, ncol = input$ncol, panelh = input$panelh, height = input$plheight, npanel = npanel)
++    })
++
++    plt <- eventReactive(input$make, {
++      p <- prepped(); req(p)
++      tryCatch(spag_plot(p$data, input$idcol, input$timecol, input$dvcol, colour = input$colour,
++                         layout = input$layout, panel = input$panelcol, ncol = input$ncol, scales = input$scales,
++                         points = input$points, lines = input$lines, alpha = input$alpha, size = input$size,
++                         log_y = input$logy, title = input$ptitle, xlab = input$xlab, ylab = input$ylab,
++                         legend = input$legend),
++               error = function(e){myalert(conditionMessage(e), type = "error"); NULL})
++    })
++
++    plheight <- function(){
++      p <- prepped()
++      if(is.null(p)) return(100)
++      spag_height(p$layout, p$npanel, p$ncol, p$height, p$panelh)
++    }
++    output$plotout <- renderPlot({
++      p <- plt(); req(p)
++      print(p)
++    }, height = plheight, res = 100)
++
++    output$info <- renderText({
++      p <- prepped(); req(p)
++      d <- p$data
++      txt <- paste0(nlevels(d[[input$idcol]]), " subjects, ", nrow(d), " observations, time range ",
++                    format(min(d[[input$timecol]])), " to ", format(max(d[[input$timecol]])), ".")
++      nd <- attr(d, "dropped_log")
++      if(!is.null(nd) && nd > 0) txt <- paste0(txt, " ", nd, " record(s) with a value <= 0 left out (log scale).")
++      txt
++    })
++
++    output$dlpng <- downloadHandler(
++      filename = function() paste0("spaghetti_", tools::file_path_sans_ext(input$ds), ".png"),
++      content = function(file){
++        p <- plt(); req(p)
++        ggplot2::ggsave(file, p, width = 9, height = plheight() / 100 * 1.0, dpi = 150, limitsize = FALSE)
++      }
++    )
++  })
++}
 diff --git a/R/report_utils.r b/R/report_utils.r
 new file mode 100644
-index 0000000..1aa2eb4
+index 0000000..e307730
 --- /dev/null
 +++ b/R/report_utils.r
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,79 @@
 +#------------------------------------------ report helpers (ggPMX) ------------------------------------------
 +#' Make a safe file name for a report
 +#' @param x character
@@ -1369,10 +1650,11 @@ index 0000000..1aa2eb4
 +#' @param template ggPMX template ("standing", "individual") or the path to a custom Rmd template
 +#' @param title report title
 +#' @param vpc logical, let ggPMX simulate a VPC (can take long)
++#' @param ctr_args named list with optional extra arguments for \code{ggPMX::pmx_nlmixr}: `dvid`, `conts`, `cats`, `strats` (character columns)
 +#' @param which_pages pages of the individual template: "all" or an integer vector (ignored for other templates)
 +#' @return character vector with the paths of the report files that were created
 +#' @keywords internal
-+rp_report <- function(projloc, mod, name = mod, format = "word", template = "standing", title = NULL, vpc = FALSE, which_pages = "all"){
++rp_report <- function(projloc, mod, name = mod, format = "word", template = "standing", title = NULL, vpc = FALSE, which_pages = "all", ctr_args = list()){
 +  if(!requireNamespace("ggPMX", quietly = TRUE))
 +    stop("Package 'ggPMX' is not installed: install.packages('ggPMX')", call. = FALSE)
 +  fp <- file.path(projloc, "shinyMixR", paste0(mod, ".res.rds"))
@@ -1381,24 +1663,40 @@ index 0000000..1aa2eb4
 +  name <- rp_safe_name(name)
 +  dir  <- file.path(projloc, "reports", mod)
 +  dir.create(dir, recursive = TRUE, showWarnings = FALSE)
-+  ctr <- ggPMX::pmx_nlmixr(fit, vpc = vpc)
++  ctr_args <- ctr_args[names(ctr_args) %in% c("dvid", "conts", "cats", "strats")]
++  ctr_args <- ctr_args[vapply(ctr_args, function(x) length(x) > 0 && any(nzchar(x)), logical(1))]
++  ctr <- do.call(ggPMX::pmx_nlmixr, c(list(fit = fit, vpc = vpc), ctr_args))
 +  args <- list(contr = ctr, name = name, save_dir = dir, output = "report", template = template, format = format)
 +  if(!is.null(title) && nzchar(title)) args$title <- title
 +  if(identical(template, "individual")) args$which_pages <- which_pages
-+  do.call(ggPMX::pmx_report, args)
++  t0  <- Sys.time() - 2
++  err <- tryCatch({do.call(ggPMX::pmx_report, args); NULL}, error = function(e) conditionMessage(e))
 +  fl <- list.files(dir, pattern = paste0("^", gsub("([.])", "\\\\\\1", name), "\\.(docx|pdf|html)$"), full.names = TRUE)
-+  if(!length(fl)) stop("The report was not created; check the ggPMX messages in the R console", call. = FALSE)
++  # Keep only files written during this run (a failing LaTeX run can still leave a PDF behind)
++  fl <- fl[file.info(fl)$mtime >= t0]
++  if(!length(fl)) stop(if(!is.null(err)) err else "The report was not created; check the ggPMX messages in the R console", call. = FALSE)
++  if(!is.null(err)) attr(fl, "warning") <- err
 +  fl
 +}
++
++#' Split a comma separated text into a character vector
++#' @param x character
++#' @return character vector (empty when nothing was entered)
++#' @keywords internal
++rp_split <- function(x){
++  x <- trimws(strsplit(as.character(x)[1], ",")[[1]])
++  x[nzchar(x)]
++}
 diff --git a/R/run_shinymixr.r b/R/run_shinymixr.r
-index c91ac0f..649b24d 100644
+index c91ac0f..e54df49 100644
 --- a/R/run_shinymixr.r
 +++ b/R/run_shinymixr.r
-@@ -49,11 +49,14 @@ run_shinymixr <- function(wd = getwd(), ...){
+@@ -49,11 +49,15 @@ run_shinymixr <- function(wd = getwd(), ...){
        sidebar = dashboardSidebar(status="lightblue", elevation = 1,
                                    sidebarMenu(id="tabs", 
                                      menuItem('Model overview', tabName='overview', icon=icon('table')),
 +                                    menuItem('Data import', tabName='data', icon=icon('file-import')),
++                                    menuItem('Spaghetti plot', tabName='spag', icon=icon('chart-line')),
                                      menuItem('Edit model(s)', tabName='editor', icon=icon('file-pen')),
                                      menuItem('Run model(s)', tabName='run', icon=icon('person-running')),
                                      menuItem('Parameter estimates', tabName='par', icon=icon('table-cells')),
@@ -1409,7 +1707,7 @@ index c91ac0f..649b24d 100644
                                      menuItem('Data exploration', tabName='expl', icon=icon('magnifying-glass')),
                                      menuItem('Settings', tabName='settings', icon=icon('gear'))
                                    )
-@@ -77,8 +80,11 @@ run_shinymixr <- function(wd = getwd(), ...){
+@@ -77,9 +81,13 @@ run_shinymixr <- function(wd = getwd(), ...){
            tabItem(tabName = "editor", module_edit_ui("editor")),
            tabItem(tabName = "run", module_run_ui("modrun", proj_obj)),
            tabItem(tabName = "par", module_pt_ui("partable", proj_obj)),
@@ -1419,9 +1717,11 @@ index c91ac0f..649b24d 100644
 +          tabItem(tabName = "ggpmx", module_ggpmx_ui("ggpmx")),
 +          tabItem(tabName = "data", module_data_ui("datamod")),
            tabItem(tabName = "expl", module_dataexplore_ui("explore")),
++          tabItem(tabName = "spag", module_spaghetti_ui("spaghetti")),
            tabItem(tabName = "settings", module_settings_ui("settings"))
          )  
-@@ -102,8 +108,11 @@ run_shinymixr <- function(wd = getwd(), ...){
+       )
+@@ -102,9 +110,13 @@ run_shinymixr <- function(wd = getwd(), ...){
        module_edit_server("editor", r = r, settings=sett)
        module_run_server("modrun", r = r)
        module_pt_server("partable", r = r)
@@ -1431,8 +1731,143 @@ index c91ac0f..649b24d 100644
 +      module_data_server("datamod", r = r)
 +      module_ggpmx_server("ggpmx", r = r)
        module_dataexplore_server("explore", r = r)
++      module_spaghetti_server("spaghetti", r = r)
  
      },
+     options = list(launch.browser=TRUE,...) # set general options here for running the app
+diff --git a/R/spaghetti_utils.r b/R/spaghetti_utils.r
+new file mode 100644
+index 0000000..80ad282
+--- /dev/null
++++ b/R/spaghetti_utils.r
+@@ -0,0 +1,127 @@
++#------------------------------------------ spaghetti plot helpers ------------------------------------------
++#' Prepare a dataset for a spaghetti plot
++#'
++#' Selects the observation records, converts time and the dependent variable to numeric,
++#' removes records with missing values and optionally applies a subset expression.
++#'
++#' @param df data.frame
++#' @param id,time,dv names of the subject, time and concentration (dependent variable) columns
++#' @param obs_only logical, keep only observation records (EVID == 0 or, without EVID, MDV == 0)
++#' @param subset character with an R expression evaluated within the data (empty for no subset)
++#' @param log_y logical, records with a non-positive value are removed (they cannot be shown on a log scale)
++#' @return data.frame, with attribute `dropped_log` (number of records removed because of the log scale)
++#' @keywords internal
++spag_prep <- function(df, id, time, dv, obs_only = TRUE, subset = "", log_y = FALSE){
++  df  <- as.data.frame(df, stringsAsFactors = FALSE)
++  mis <- setdiff(c(id, time, dv), names(df))
++  if(length(mis) > 0) stop("Column(s) not found in the data: ", paste(mis, collapse = ", "), call. = FALSE)
++  if(isTRUE(obs_only)){
++    if("EVID" %in% names(df))     df <- df[which(as.numeric(as.character(df$EVID)) == 0), , drop = FALSE]
++    else if("MDV" %in% names(df)) df <- df[which(as.numeric(as.character(df$MDV)) == 0), , drop = FALSE]
++  }
++  if(!is.null(subset) && nzchar(trimws(subset))){
++    keep <- tryCatch(eval(parse(text = subset), envir = df, enclos = baseenv()),
++                     error = function(e) stop("Subset expression failed: ", conditionMessage(e), call. = FALSE))
++    if(!is.logical(keep) || length(keep) != nrow(df)) stop("The subset expression must give TRUE/FALSE for every row", call. = FALSE)
++    df <- df[which(keep), , drop = FALSE]
++  }
++  df[[time]] <- suppressWarnings(as.numeric(as.character(df[[time]])))
++  df[[dv]]   <- suppressWarnings(as.numeric(as.character(df[[dv]])))
++  df <- df[!is.na(df[[time]]) & !is.na(df[[dv]]) & !is.na(df[[id]]), , drop = FALSE]
++  ndrop <- 0
++  if(isTRUE(log_y)){
++    ndrop <- sum(df[[dv]] <= 0)
++    df    <- df[df[[dv]] > 0, , drop = FALSE]
++  }
++  if(nrow(df) == 0) stop("No records left to plot (check the columns, EVID/MDV and subset)", call. = FALSE)
++  # subjects in numeric order when possible, otherwise as they appear
++  lev <- unique(df[[id]])
++  num <- suppressWarnings(as.numeric(as.character(lev)))
++  if(!anyNA(num)) lev <- lev[order(num)]
++  df[[id]] <- factor(df[[id]], levels = lev)
++  df <- df[order(df[[id]], df[[time]]), , drop = FALSE]
++  attr(df, "dropped_log") <- ndrop
++  df
++}
++
++#' Spaghetti plot of concentration versus time
++#'
++#' @param df data.frame, preferably prepared with `spag_prep`
++#' @param id,time,dv names of the subject, time and concentration columns
++#' @param colour name of a column to colour by (empty or "[none]" for one colour)
++#' @param layout "all" gives one graph with all subjects, "each" gives a separate panel per subject and
++#'   "group" gives a panel per level of the `panel` column (e.g. arm) with the subjects of that level
++#' @param panel name of the column that defines the panels in case of `layout = "group"`
++#' @param ncol number of panel columns in case of `layout = "each"` or `"group"` (NA for automatic)
++#' @param scales scales of the panels ("fixed", "free", "free_x" or "free_y")
++#' @param points,lines logical, show points and/or lines
++#' @param alpha,size transparency and size of the lines (points are slightly larger)
++#' @param log_y logical, log10 scale for the y-axis
++#' @param title,xlab,ylab plot title and axis labels (empty for defaults)
++#' @param legend logical, show the legend when colouring
++#' @return a ggplot object
++#' @keywords internal
++spag_plot <- function(df, id, time, dv, colour = "", layout = c("all", "each", "group"), panel = "", ncol = NA, scales = "fixed",
++                      points = TRUE, lines = TRUE, alpha = 0.7, size = 0.7, log_y = FALSE,
++                      title = "", xlab = "", ylab = "", legend = TRUE){
++  layout <- match.arg(layout)
++  if(!points && !lines) stop("Show at least points or lines", call. = FALSE)
++  if(layout == "group" && (is.null(panel) || !nzchar(panel) || !panel %in% names(df)))
++    stop("Select the column that defines the panels (e.g. ARM)", call. = FALSE)
++  usecol <- !is.null(colour) && nzchar(colour) && !colour %in% c("[none]", "[empty]") && colour %in% names(df)
++  # several subjects in one panel: without a colour choice the subjects get their own colour
++  if(layout == "group" && !usecol){colour <- id; usecol <- TRUE}
++  if(usecol) df[[colour]] <- factor(df[[colour]])
++  df[[id]] <- factor(df[[id]])
++  if(layout == "group"){
++    lev <- unique(df[[panel]]); num <- suppressWarnings(as.numeric(as.character(lev)))
++    if(!anyNA(num)) lev <- lev[order(num)]
++    df[[panel]]   <- factor(df[[panel]], levels = lev)
++    df$.spagroup  <- interaction(df[[id]], df[[panel]], drop = TRUE)   # a subject is a line, also when IDs repeat between panels
++  }else{
++    df$.spagroup  <- df[[id]]
++  }
++
++  if(usecol){
++    p <- ggplot(df, aes(x = .data[[time]], y = .data[[dv]], group = .data$.spagroup, colour = .data[[colour]]))
++  }else{
++    p <- ggplot(df, aes(x = .data[[time]], y = .data[[dv]], group = .data$.spagroup))
++  }
++  fixcol <- "steelblue4"
++  if(lines){
++    p <- if(usecol) p + geom_line(alpha = alpha, linewidth = size) else p + geom_line(alpha = alpha, linewidth = size, colour = fixcol)
++  }
++  if(points){
++    p <- if(usecol) p + geom_point(alpha = alpha, size = size * 2) else p + geom_point(alpha = alpha, size = size * 2, colour = fixcol)
++  }
++  if(layout %in% c("each", "group")){
++    fvar <- if(layout == "each") id else panel
++    npan <- nlevels(factor(df[[fvar]]))
++    if(is.null(ncol) || is.na(ncol)) ncol <- min(4, npan)
++    p <- p + facet_wrap(vars(.data[[fvar]]), ncol = ncol, scales = scales, labeller = label_both)
++  }
++  if(log_y) p <- p + scale_y_log10()
++  p <- p + labs(title = if(nzchar(title)) title else NULL,
++                x = if(nzchar(xlab)) xlab else time,
++                y = if(nzchar(ylab)) ylab else dv,
++                colour = if(usecol) colour else NULL) +
++    theme_shinyMixR()
++  if(!legend || !usecol) p <- p + theme(legend.position = "none")
++  p
++}
++
++#' Height (pixels) of a spaghetti plot
++#'
++#' One graph has a fixed height, separate panels get a height per row of panels.
++#' @param layout "all", "each" or "group"
++#' @param npanel number of panels (subjects for "each", levels of the panel column for "group")
++#' @param ncol number of panel columns (NA for automatic, as in `spag_plot`)
++#' @param height height for one graph
++#' @param panel_height height of one row of panels
++#' @return numeric height in pixels
++#' @keywords internal
++spag_height <- function(layout, npanel, ncol = NA, height = 500, panel_height = 220){
++  if(layout == "all") return(height)
++  if(is.null(ncol) || is.na(ncol)) ncol <- min(4, max(npanel, 1))
++  max(height, ceiling(max(npanel, 1) / ncol) * panel_height + 60)
++}
 diff --git a/tests/testthat/test-autoinit_utils.R b/tests/testthat/test-autoinit_utils.R
 new file mode 100644
 index 0000000..fd0bbb0
@@ -1617,10 +2052,10 @@ index 0000000..adaf267
 +})
 diff --git a/tests/testthat/test-report_utils.R b/tests/testthat/test-report_utils.R
 new file mode 100644
-index 0000000..2a3f4dd
+index 0000000..d1694ac
 --- /dev/null
 +++ b/tests/testthat/test-report_utils.R
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,21 @@
 +test_that("rp_safe_name makes safe file names", {
 +  expect_equal(shinyMixR:::rp_safe_name("run 1 / final"), "run_1_final")
 +  expect_equal(shinyMixR:::rp_safe_name("  "), "report")
@@ -1636,4 +2071,72 @@ index 0000000..2a3f4dd
 +  expect_equal(shinyMixR:::rp_pages("1:3"), 1:3)
 +  expect_equal(shinyMixR:::rp_pages("1, 2,5"), c(1L, 2L, 5L))
 +  expect_error(shinyMixR:::rp_pages("a"))
++})
++
++test_that("rp_split splits comma separated column names", {
++  expect_equal(shinyMixR:::rp_split("SEX, IND ,"), c("SEX", "IND"))
++  expect_equal(shinyMixR:::rp_split(""), character(0))
++})
+diff --git a/tests/testthat/test-spaghetti_utils.R b/tests/testthat/test-spaghetti_utils.R
+new file mode 100644
+index 0000000..eae92db
+--- /dev/null
++++ b/tests/testthat/test-spaghetti_utils.R
+@@ -0,0 +1,57 @@
++dat <- data.frame(ID = rep(c(10, 2, 1), each = 5),
++                  TIME = rep(c(0, 0.5, 1, 2, 4), 3),
++                  DV = c(0, 5, 3, 1, 0.5,  0, 6, 4, 2, 1,  0, 4, 3, 1, NA),
++                  EVID = rep(c(1, 0, 0, 0, 0), 3), ARM = rep(c("A", "A", "B"), each = 5))
++
++test_that("only observation records with values are kept and subjects are ordered numerically", {
++  res <- shinyMixR:::spag_prep(dat, "ID", "TIME", "DV")
++  expect_equal(nrow(res), 11)
++  expect_equal(levels(res$ID), c("1", "2", "10"))
++  expect_false(any(is.na(res$DV)))
++})
++
++test_that("EVID is ignored when records are not restricted, MDV is used without EVID", {
++  expect_equal(nrow(shinyMixR:::spag_prep(dat, "ID", "TIME", "DV", obs_only = FALSE)), 14)
++  d2 <- dat; d2$EVID <- NULL; d2$MDV <- rep(c(1, 0, 0, 0, 0), 3)
++  expect_equal(nrow(shinyMixR:::spag_prep(d2, "ID", "TIME", "DV")), 11)
++})
++
++test_that("subset and log scale remove records and report the number", {
++  res <- shinyMixR:::spag_prep(dat, "ID", "TIME", "DV", obs_only = FALSE, subset = "ARM == 'A'", log_y = TRUE)
++  expect_equal(unique(as.character(res$ID)), c("2", "10"))
++  expect_equal(attr(res, "dropped_log"), 2)
++  expect_error(shinyMixR:::spag_prep(dat, "ID", "TIME", "DV", subset = "NOPE > 1"), "Subset expression failed")
++  expect_error(shinyMixR:::spag_prep(dat, "ID", "TIME", "XX"), "not found")
++  expect_error(shinyMixR:::spag_prep(dat, "ID", "TIME", "DV", subset = "ID > 100"), "No records")
++})
++
++test_that("plots are built for both layouts", {
++  d <- shinyMixR:::spag_prep(dat, "ID", "TIME", "DV")
++  p1 <- shinyMixR:::spag_plot(d, "ID", "TIME", "DV", colour = "ARM", layout = "all")
++  p2 <- shinyMixR:::spag_plot(d, "ID", "TIME", "DV", layout = "each", ncol = 2, log_y = TRUE)
++  expect_s3_class(p1, "ggplot"); expect_s3_class(p2, "ggplot")
++  expect_null(p1$facet$params$facets)           # one graph
++  expect_false(is.null(p2$facet$params$facets)) # panels per subject
++  expect_error(shinyMixR:::spag_plot(d, "ID", "TIME", "DV", points = FALSE, lines = FALSE))
++})
++
++test_that("several subjects can share a panel", {
++  d  <- shinyMixR:::spag_prep(dat, "ID", "TIME", "DV")
++  p3 <- shinyMixR:::spag_plot(d, "ID", "TIME", "DV", layout = "group", panel = "ARM")
++  expect_s3_class(p3, "ggplot")
++  expect_equal(nlevels(p3$data$ARM), 2)                  # two panels (arms A and B)
++  expect_equal(nlevels(p3$data$.spagroup), 3)            # three subject lines
++  expect_true(!is.null(p3$mapping$colour))               # subjects get a colour when none is chosen
++  expect_error(shinyMixR:::spag_plot(d, "ID", "TIME", "DV", layout = "group"), "Select the column")
++  expect_error(shinyMixR:::spag_plot(d, "ID", "TIME", "DV", layout = "group", panel = "NOPE"), "Select the column")
++  # same subject IDs in two panels remain separate lines
++  d2 <- rbind(d, transform(d, ARM = "C")); p4 <- shinyMixR:::spag_plot(d2, "ID", "TIME", "DV", layout = "group", panel = "ARM")
++  expect_equal(nlevels(p4$data$.spagroup), 6)
++})
++
++test_that("height grows with the number of panel rows", {
++  expect_equal(shinyMixR:::spag_height("all", 24, height = 500), 500)
++  expect_equal(shinyMixR:::spag_height("each", 24, ncol = 4, height = 500, panel_height = 220), 6 * 220 + 60)
++  expect_equal(shinyMixR:::spag_height("each", 3, NA, 500, 220), 500)
++  expect_equal(shinyMixR:::spag_height("group", 8, ncol = 2, height = 500, panel_height = 300), 4 * 300 + 60)
 +})
